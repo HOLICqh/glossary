@@ -1,6 +1,7 @@
 import { getUserRole } from "@/lib/auth";
 import { parseHeadingInput, stripHtmlTags } from "@/lib/heading";
-import { getRepository } from "@/lib/repository";
+import { EntryRevisionConflict, getRepository } from "@/lib/repository";
+import type { EntryInput } from "@/lib/types";
 
 export async function POST(request: Request) {
   if ((await getUserRole()) !== "editor") {
@@ -9,10 +10,14 @@ export async function POST(request: Request) {
 
   const body = (await request.json()) as {
     id?: string;
+    revision?: string;
     heading_html: string;
     heading_text: string;
     body_rich_text: string;
   };
+  if (body.id && (typeof body.revision !== "string" || !Number.isFinite(Date.parse(body.revision)))) {
+    return Response.json({ error: "Reload the entry before saving it.", code: "revision_conflict" }, { status: 409 });
+  }
 
   const repo = getRepository();
   const duplicate = await repo.findByHeading(body.heading_text, body.id);
@@ -29,7 +34,7 @@ export async function POST(request: Request) {
 
   const headingParts = parseHeadingInput(body.heading_text || stripHtmlTags(body.heading_html));
   const existing = body.id ? await repo.getById(body.id) : null;
-  const saved = await repo.upsert({
+  const input: EntryInput = {
     id: body.id,
     ...headingParts,
     heading_rich_text: body.heading_html,
@@ -42,7 +47,13 @@ export async function POST(request: Request) {
     related_entries: existing?.related_entries ?? [],
     created_by: existing?.created_by ?? "editor",
     updated_by: "editor"
-  });
+  };
 
-  return Response.json({ ok: true, entry: saved });
+  try {
+    const saved = await repo.upsert(input, body.id ? body.revision : undefined);
+    return Response.json({ ok: true, entry: saved });
+  } catch (error) {
+    if (!(error instanceof EntryRevisionConflict)) throw error;
+    return Response.json({ code: "revision_conflict" }, { status: 409 });
+  }
 }

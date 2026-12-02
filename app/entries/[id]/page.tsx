@@ -28,6 +28,7 @@ export default async function EntryPage({
   return (
     <AppShell editor={role === "editor"}>
       <EntryWorkspace
+        key={entry.id}
         entry={role === "editor" ? entry : omitEditorialNote(entry)}
         canEdit={role === "editor"}
         initiallyEditing={role === "editor" ? query.edit !== "0" : false}

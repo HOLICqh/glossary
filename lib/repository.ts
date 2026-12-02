@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { hasSupabaseConfig } from "@/lib/env";
@@ -15,13 +15,23 @@ export interface GlossaryRepository {
   getByIds(ids: string[]): Promise<GlossaryEntry[]>;
   search(query: string, limit?: number): Promise<GlossaryEntry[]>;
   findByHeading(heading: string, excludeId?: string): Promise<GlossaryEntry | null>;
-  upsert(input: EntryInput): Promise<GlossaryEntry>;
+  upsert(input: EntryInput, expectedRevision?: string): Promise<GlossaryEntry>;
   bulkUpdateTags(updates: BulkTagUpdate[]): Promise<number>;
   delete(id: string): Promise<void>;
 }
 
-class FileGlossaryRepository implements GlossaryRepository {
-  private filePath = path.join(process.cwd(), "data", "glossary.json");
+export class EntryRevisionConflict extends Error {}
+
+export class FileGlossaryRepository implements GlossaryRepository {
+  private pendingWrite: Promise<unknown> = Promise.resolve();
+
+  constructor(private readonly filePath = path.join(process.cwd(), "data", "glossary.json")) {}
+
+  private serializeWrite<T>(write: () => Promise<T>): Promise<T> {
+    const result = this.pendingWrite.then(write);
+    this.pendingWrite = result.catch(() => {});
+    return result;
+  }
 
   async list(limit?: number): Promise<GlossaryEntry[]> {
     const entries = (await this.readAll()).sort((left, right) => left.sort_key.localeCompare(right.sort_key));
@@ -66,10 +76,17 @@ class FileGlossaryRepository implements GlossaryRepository {
     );
   }
 
-  async upsert(input: EntryInput): Promise<GlossaryEntry> {
+  upsert(input: EntryInput, expectedRevision?: string): Promise<GlossaryEntry> {
+    return this.serializeWrite(() => this.save(input, expectedRevision));
+  }
+
+  private async save(input: EntryInput, expectedRevision?: string): Promise<GlossaryEntry> {
     const entries = await this.readAll();
     const existingIndex = input.id ? entries.findIndex((entry) => entry.id === input.id) : -1;
     const existing = existingIndex >= 0 ? entries[existingIndex] : null;
+    if (expectedRevision !== undefined && existing?.updated_at !== expectedRevision) {
+      throw new EntryRevisionConflict();
+    }
     const nextEntry = prepareEntry({
       ...input,
       id: input.id,
@@ -79,6 +96,7 @@ class FileGlossaryRepository implements GlossaryRepository {
 
     if (existing) {
       nextEntry.created_at = existing.created_at;
+      nextEntry.updated_at = new Date(Math.max(Date.now(), Date.parse(existing.updated_at) + 1)).toISOString();
       entries[existingIndex] = nextEntry;
     } else {
       entries.push(nextEntry);
@@ -88,12 +106,18 @@ class FileGlossaryRepository implements GlossaryRepository {
     return nextEntry;
   }
 
-  async delete(id: string): Promise<void> {
-    const entries = await this.readAll();
-    await this.writeAll(entries.filter((entry) => entry.id !== id));
+  delete(id: string): Promise<void> {
+    return this.serializeWrite(async () => {
+      const entries = await this.readAll();
+      await this.writeAll(entries.filter((entry) => entry.id !== id));
+    });
   }
 
-  async bulkUpdateTags(updates: BulkTagUpdate[]): Promise<number> {
+  bulkUpdateTags(updates: BulkTagUpdate[]): Promise<number> {
+    return this.serializeWrite(() => this.applyTagUpdates(updates));
+  }
+
+  private async applyTagUpdates(updates: BulkTagUpdate[]): Promise<number> {
     if (!updates.length) {
       return 0;
     }
@@ -109,12 +133,16 @@ class FileGlossaryRepository implements GlossaryRepository {
       }
 
       updatedCount += 1;
-      return prepareEntry({
-        ...entry,
-        body_rich_text: update.body_rich_text,
-        tags: update.tags,
-        updated_by: update.updated_by
-      });
+      return {
+        ...prepareEntry({
+          ...entry,
+          body_rich_text: update.body_rich_text,
+          tags: update.tags,
+          updated_by: update.updated_by
+        }),
+        created_at: entry.created_at,
+        updated_at: new Date(Math.max(Date.now(), Date.parse(entry.updated_at) + 1)).toISOString()
+      };
     });
 
     await this.writeAll(nextEntries);
@@ -126,15 +154,22 @@ class FileGlossaryRepository implements GlossaryRepository {
     try {
       const raw = await readFile(this.filePath, "utf8");
       return JSON.parse(raw) as GlossaryEntry[];
-    } catch {
-      await this.writeAll(sampleEntries);
-      return sampleEntries.slice();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      // Different development route bundles may load the seed data at different times.
+      return sampleEntries.map((entry) => ({
+        ...entry,
+        created_at: "2026-06-19T00:00:00.000Z",
+        updated_at: "2026-06-19T00:00:00.000Z"
+      }));
     }
   }
 
   private async writeAll(entries: GlossaryEntry[]): Promise<void> {
     await mkdir(path.dirname(this.filePath), { recursive: true });
-    await writeFile(this.filePath, JSON.stringify(entries, null, 2), "utf8");
+    const pendingPath = this.filePath + ".pending";
+    await writeFile(pendingPath, JSON.stringify(entries, null, 2), "utf8");
+    await rename(pendingPath, this.filePath);
   }
 }
 
@@ -232,11 +267,6 @@ class SupabaseGlossaryRepository implements GlossaryRepository {
   }
 
   async getById(id: string): Promise<GlossaryEntry | null> {
-    const cachedEntries = this.readEntryCache();
-    if (cachedEntries) {
-      return cachedEntries.find((entry) => entry.id === id) ?? null;
-    }
-
     const { data, error } = await getSupabaseAdmin()
       .from("glossary_entries")
       .select("*")
@@ -306,24 +336,26 @@ class SupabaseGlossaryRepository implements GlossaryRepository {
     return exact ?? null;
   }
 
-  async upsert(input: EntryInput): Promise<GlossaryEntry> {
-    const existing = input.id ? await this.getById(input.id) : null;
+  async upsert(input: EntryInput, expectedRevision?: string): Promise<GlossaryEntry> {
+    const existing = expectedRevision === undefined && input.id ? await this.getById(input.id) : null;
     const nextEntry = prepareEntry({
       ...input,
       created_by: existing?.created_by ?? input.created_by,
       updated_by: input.updated_by
     });
 
-    const { data, error } = await getSupabaseAdmin()
-      .from("glossary_entries")
-      .upsert(mapEntryToRow(nextEntry), { onConflict: "id" })
-      .select("*")
-      .single();
+    const table = getSupabaseAdmin().from("glossary_entries");
+    const row = mapEntryToRow(nextEntry);
+    const { id, created_at, created_by, ...changes } = row;
+    const { data, error } = expectedRevision === undefined
+      ? await table.upsert(row, { onConflict: "id" }).select("*").single()
+      : await table.update(changes).eq("id", id).eq("updated_at", expectedRevision).select("*").maybeSingle();
 
     if (error) {
       throw new Error(`Supabase upsert failed: ${error.message}`);
     }
 
+    if (!data) throw new EntryRevisionConflict();
     const saved = mapRowToEntry(data as SupabaseGlossaryRow);
     this.invalidateCaches();
     return saved;

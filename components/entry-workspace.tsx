@@ -28,6 +28,10 @@ export function EntryWorkspace({
   const headingEditorRef = useRef<NativeRichEditorHandle>(null);
   const bodyEditorRef = useRef<NativeRichEditorHandle>(null);
   const saveTimerRef = useRef<number | null>(null);
+  const revisionRef = useRef(entry.updated_at);
+  const conflictedRef = useRef(false);
+  const saveQueueRef = useRef(Promise.resolve(true));
+  const [conflicted, setConflicted] = useState(false);
   const savedHeadingHtmlRef = useRef(formatHeading(entry));
   const savedBodyHtmlRef = useRef(entry.body_rich_text);
   const [isEditing, setIsEditing] = useState(initiallyEditing);
@@ -75,16 +79,22 @@ export function EntryWorkspace({
     return ranked;
   }, [availableHeadingOptions, entry.id, linkQuery]);
 
-  const persist = useCallback(async () => {
+  const saveDraft = useCallback(async () => {
+    if (conflictedRef.current) return false;
     const headingHtml = headingEditorRef.current?.getHtml() ?? savedHeadingHtmlRef.current;
     const headingText = headingEditorRef.current?.getText() ?? savedHeadingHtmlRef.current;
     const bodyHtml = bodyEditorRef.current?.getHtml() ?? savedBodyHtmlRef.current;
+    if (headingHtml === savedHeadingHtmlRef.current && bodyHtml === savedBodyHtmlRef.current) {
+      setSaveState("saved");
+      return true;
+    }
 
     const response = await fetch("/api/entries", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         id: entry.id,
+        revision: revisionRef.current,
         heading_html: headingHtml,
         heading_text: headingText,
         body_rich_text: bodyHtml
@@ -92,8 +102,13 @@ export function EntryWorkspace({
     });
 
     if (response.status === 409) {
-      const payload = (await response.json()) as { error: string };
-      setError(payload.error);
+      const payload = (await response.json()) as { error?: string; code?: string };
+      if (payload.code === "revision_conflict") {
+        conflictedRef.current = true;
+        setConflicted(true);
+        if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+      }
+      setError(payload.error ?? "");
       setSaveState("error");
       return false;
     }
@@ -104,6 +119,8 @@ export function EntryWorkspace({
       return false;
     }
 
+    const { entry: saved } = (await response.json()) as { entry: GlossaryEntry };
+    revisionRef.current = saved.updated_at;
     setError("");
     savedHeadingHtmlRef.current = headingHtml;
     savedBodyHtmlRef.current = bodyHtml;
@@ -113,8 +130,22 @@ export function EntryWorkspace({
     return true;
   }, [entry.id]);
 
+  const persist = useCallback(() => {
+    const next = saveQueueRef.current.then(saveDraft).catch(() => {
+      setError("Autosave failed.");
+      setSaveState("error");
+      return false;
+    });
+    saveQueueRef.current = next;
+    return next;
+  }, [saveDraft]);
+
+  useEffect(() => () => {
+    if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+  }, []);
+
   const schedulePersist = useCallback(() => {
-    if (!isEditing || !canEdit) {
+    if (!isEditing || !canEdit || conflictedRef.current) {
       return;
     }
     if (saveTimerRef.current) {
@@ -247,11 +278,10 @@ export function EntryWorkspace({
                 className={!isEditing ? "toggle-button active" : "toggle-button"}
                 onClick={async () => {
                   if (isEditing) {
-                    await persist();
-                    setSavedHeadingHtml(
-                      headingEditorRef.current?.getHtml() ?? savedHeadingHtmlRef.current
-                    );
-                    setSavedBodyHtml(bodyEditorRef.current?.getHtml() ?? savedBodyHtmlRef.current);
+                    if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+                    if (!(await persist())) return;
+                    if (headingEditorRef.current?.getHtml() !== savedHeadingHtmlRef.current ||
+                        bodyEditorRef.current?.getHtml() !== savedBodyHtmlRef.current) return;
                   }
                   setIsEditing(false);
                 }}
@@ -272,6 +302,14 @@ export function EntryWorkspace({
           </span>
         </div>
       </div>
+
+      {conflicted ? (
+        <p role="alert">
+          This entry changed since you opened it, or it was deleted. Autosave has stopped and your draft is still below.
+          {" "}<a href={`/entries/${entry.id}?edit=1`} target="_blank" rel="noopener noreferrer">Open the latest saved entry in a new tab</a>
+          {" "}to compare and copy over the changes you want to keep.
+        </p>
+      ) : null}
 
       {isEditing && canEdit ? (
         <>
