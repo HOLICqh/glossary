@@ -1,4 +1,19 @@
+import { stripHtmlTags } from "@/lib/heading";
+import type { ResearchReference } from "@/lib/research-types";
+
 export type BibliographyRecord = { citationKey: string; text: string };
+
+const bibliographyOrder = new Intl.Collator("en", { sensitivity: "base", ignorePunctuation: true, numeric: true });
+
+export function sortBibliography(references: ResearchReference[]): ResearchReference[] {
+  return references
+    .map((reference) => ({
+      reference,
+      key: reference.citation_key.trim().replace(/^\*+|\*+$/g, "").trim() || stripHtmlTags(reference.reference_html)
+    }))
+    .sort((a, b) => bibliographyOrder.compare(a.key, b.key) || a.reference.id.localeCompare(b.reference.id))
+    .map(({ reference }) => reference);
+}
 
 function parseKey(key: string) {
   const value = key.normalize("NFC").trim().replace(/^\*+|\*+$/g, "").trim().replace(/\s+/g, " ");
@@ -10,11 +25,13 @@ function parseKey(key: string) {
 export function resolveBibliography(
   records: BibliographyRecord[],
   manual: number[],
-  citationSources: string[]
+  citationSources: string[],
+  onlyIndex?: number
 ): number[] {
   const text = citationSources.join("\n").normalize("NFC").replace(/\*/g, "");
   const keys = records.map(({ citationKey }) => parseKey(citationKey));
   return records.flatMap((record, id) => {
+    if (onlyIndex !== undefined && onlyIndex !== id) return [];
     if (manual.includes(id)) return [id];
 
     const key = keys[id];

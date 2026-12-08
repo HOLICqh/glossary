@@ -10,7 +10,7 @@ import { splitPassageCitation } from "@/lib/passage-citation.mjs";
 import type { EntryResearch, ResearchPassage, ResearchReference } from "@/lib/research-types";
 import { resolveBibliography } from "@/lib/research-bibliography";
 
-async function researchRequest<T>(query: string, action?: object): Promise<T> {
+export async function researchRequest<T>(query: string, action?: object): Promise<T> {
   const response = await fetch("/api/research" + query, action && {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -23,7 +23,7 @@ async function researchRequest<T>(query: string, action?: object): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-function Field({ label, html, onChange }: {
+export function Field({ label, html, onChange }: {
   label: string;
   html: string;
   onChange: (html: string) => void;
@@ -38,7 +38,7 @@ function Field({ label, html, onChange }: {
   );
 }
 
-function BibliographyImport({ onImported }: { onImported: () => Promise<void> }) {
+export function BibliographyImport({ onImported }: { onImported: () => Promise<void> }) {
   const [source, setSource] = useState("");
   const [keyOverrides, setKeyOverrides] = useState<Record<string, string>>({});
   const [keysDirty, setKeysDirty] = useState(false);
@@ -134,11 +134,10 @@ function BibliographyImport({ onImported }: { onImported: () => Promise<void> })
   );
 }
 
-export function EntryResearchPanel({ entryId, body, readOnly = false, showBibliographyImport = false }: {
+export function EntryResearchPanel({ entryId, body, readOnly = false }: {
   entryId: string;
   body: string;
   readOnly?: boolean;
-  showBibliographyImport?: boolean;
 }) {
   const [data, setData] = useState<EntryResearch | null>(null);
   const [catalogue, setCatalogue] = useState<ResearchPassage[] | null>(null);
@@ -308,10 +307,6 @@ export function EntryResearchPanel({ entryId, body, readOnly = false, showBiblio
           </fieldset>
         )}
       </details>}
-      {!readOnly && showBibliographyImport && <BibliographyImport onImported={async () => {
-        setReference(null);
-        setData(await researchRequest<EntryResearch>(entryQuery));
-      }} />}
       <p role="status">{status}</p>
     </section>
   );

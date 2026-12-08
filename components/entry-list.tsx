@@ -17,6 +17,7 @@ export function EntryList({
   backHref,
   passageExportAvailable = false,
   researchAvailable = false,
+  researchLibraryAvailable = false,
   importStatus = "",
   reverseSearch = false
 }: {
@@ -25,6 +26,7 @@ export function EntryList({
   backHref: string;
   passageExportAvailable?: boolean;
   researchAvailable?: boolean;
+  researchLibraryAvailable?: boolean;
   importStatus?: string;
   reverseSearch?: boolean;
 }) {
@@ -256,6 +258,7 @@ export function EntryList({
                 +
               </Link>
               <FileMenu editor={editor} />
+              {researchLibraryAvailable && <Link href="/research-library">Research library</Link>}
               <button
                 type="button"
                 className="list-icon-button"

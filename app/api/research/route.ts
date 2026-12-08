@@ -1,11 +1,13 @@
 import { z } from "zod";
 import { getUserRole } from "@/lib/auth";
 import { containsPlaceholderTag } from "@/lib/body";
+import { formatHeading, stripHtmlTags } from "@/lib/heading";
 import { publicEntryResearch } from "@/lib/public-research";
 import { getRepository } from "@/lib/repository";
 import {
   attachResearchPassage, detachResearchPassage, getEntryResearch, getPassageCatalogue, linkResearchReference,
-  importResearchBibliography, researchEnabled, saveResearchPassage, saveResearchReference
+  deleteUnusedPassage, getResearchLibrary, importResearchBibliography,
+  researchEnabled, saveResearchPassage, saveResearchReference
 } from "@/lib/research-store";
 
 const id = z.string().uuid();
@@ -17,6 +19,10 @@ const action = z.discriminatedUnion("type", [
   }) }),
   z.object({ type: z.literal("attach"), entryId: id, passageId: id }),
   z.object({ type: z.literal("detach"), entryId: id, passageId: id, ordinal: z.number().int().min(1).max(2147483647) }),
+  z.object({ type: z.literal("library-passage"), passage: z.object({
+    id, quotation_html: html.min(1), translation_html: html, citation_html: html
+  }) }),
+  z.object({ type: z.literal("delete-unused-passage"), passageId: id }),
   z.object({ type: z.literal("reference"), reference: z.object({
     id: optionalId, citation_key: z.string().max(300), reference_html: html.min(1)
   }) }),
@@ -37,6 +43,15 @@ export async function GET(request: Request) {
   if (!researchEnabled()) return new Response(null, { status: 404 });
   const editor = (await getUserRole()) === "editor";
   const params = new URL(request.url).searchParams;
+  if (params.get("library") === "1") {
+    if (!editor) return new Response(null, { status: 403 });
+    const [library, entries] = await Promise.all([getResearchLibrary(), getRepository().list()]);
+    return Response.json({
+      ...library, entries: entries.map((entry) => ({
+        id: entry.id, heading: stripHtmlTags(formatHeading(entry)), body: entry.body_rich_text
+      }))
+    }, { headers: { "Cache-Control": "private, no-store" } });
+  }
   if (params.get("catalogue") === "1") {
     return editor ? Response.json(await getPassageCatalogue()) : new Response(null, { status: 403 });
   }
@@ -56,6 +71,10 @@ export async function POST(request: Request) {
   const input = action.safeParse(await request.json().catch(() => null));
   if (!input.success) return new Response(null, { status: 400 });
   const data = input.data;
+  if (data.type === "library-passage" || data.type === "delete-unused-passage") {
+    if (data.type === "delete-unused-passage") return deleteUnusedPassage(data.passageId);
+    await saveResearchPassage("", data.passage);
+  }
   if (data.type === "bibliography-import") {
     try {
       return await importResearchBibliography(data.source, data.token, data.keyOverrides);

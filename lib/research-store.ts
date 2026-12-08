@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { planBibliographyImport } from "@/lib/bibliography-import.mjs";
 import { getSupabaseAdmin } from "@/lib/supabase-server";
-import type { AttachedPassage, EntryResearch, ResearchPassage, ResearchReference } from "@/lib/research-types";
+import type { AttachedPassage, EntryResearch, ResearchLibraryData, ResearchPassage, ResearchReference } from "@/lib/research-types";
 
 export const localPilot = () => process.env.NODE_ENV === "development" &&
   process.env.GLOSSARY_RESEARCH_LOCAL_PILOT === "true" && !env.supabaseUrl;
@@ -117,6 +117,49 @@ export async function getPassageCatalogue(): Promise<ResearchPassage[]> {
     catalogue.push(...page);
     if (page.length < pageSize) return catalogue;
   }
+}
+
+async function collectPages<T>(pageAt: (start: number, end: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>): Promise<T[]> {
+  const rows: T[] = [];
+  const size = 250;
+  for (let start = 0; ; start += size) {
+    const page = checked(await pageAt(start, start + size - 1));
+    rows.push(...page);
+    if (page.length < size) return rows;
+  }
+}
+
+export async function getResearchLibrary(): Promise<Omit<ResearchLibraryData, "entries">> {
+  if (localPilot()) return pilot("/library");
+  const db = getSupabaseAdmin();
+  const [passages, bibliography, passageLinks, referenceLinks] = await Promise.all([
+    getPassageCatalogue(),
+    getBibliographyCatalogue(),
+    collectPages((start, end) => db.from("glossary_entry_passages").select("entry_id, passage_id")
+      .order("entry_id").order("ordinal").range(start, end)),
+    collectPages((start, end) => db.from("glossary_entry_references").select("entry_id, reference_id")
+      .order("entry_id").order("reference_id").range(start, end))
+  ]);
+  return { passages, bibliography, passageLinks, referenceLinks };
+}
+
+export async function deleteUnusedPassage(passageId: string): Promise<Response> {
+  if (localPilot()) {
+    return fetch(pilotOrigin() + "/unused-passage", {
+      method: "POST",
+      headers: { Origin: "http://localhost:3000", "Content-Type": "application/json" },
+      body: JSON.stringify({ passageId })
+    });
+  }
+  // The non-cascading foreign key protects against both existing and concurrent links.
+  const { data, error } = await getSupabaseAdmin().from("glossary_passages").delete()
+    .eq("id", passageId).select("id").maybeSingle();
+  if (error?.code === "23503") {
+    return Response.json({ error: "This passage is still attached to an entry and cannot be deleted." }, { status: 409 });
+  }
+  if (error) return Response.json({ error: "Could not delete the passage." }, { status: 503 });
+  if (!data) return Response.json({ error: "This passage no longer exists." }, { status: 404 });
+  return Response.json({ ok: true });
 }
 
 export async function getPassagesForExport(ids: string[]): Promise<Map<string, AttachedPassage[]>> {

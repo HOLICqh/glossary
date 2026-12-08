@@ -40,7 +40,6 @@ export default async function EntryPage({
         backHref={query.back || "/"}
         headingOptions={headingOptions}
         showResearch={showResearch}
-        showBibliographyImport={role === "editor" && showResearch}
         bodyProjection={role === "editor" ? projection ?? undefined : undefined}
       />
     </AppShell>

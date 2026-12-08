@@ -81,6 +81,30 @@ const server = createServer(async (request, response) => {
       const { rows } = await db.query("select * from glossary_passages order by id");
       return send(response, 200, rows);
     }
+    if (request.method === "GET" && url.pathname === "/library") {
+      const { rows: [library] } = await db.query(`
+        select
+          coalesce((select jsonb_agg(p order by p.id) from glossary_passages p), '[]') as passages,
+          coalesce((select jsonb_agg(b order by b.citation_key, b.id) from glossary_bibliography b), '[]') as bibliography,
+          coalesce((select jsonb_agg(ep) from glossary_entry_passages ep), '[]') as "passageLinks",
+          coalesce((select jsonb_agg(er) from glossary_entry_references er), '[]') as "referenceLinks"`);
+      return send(response, 200, library);
+    }
+    if (request.method === "POST" && url.pathname === "/unused-passage") {
+      const { passageId } = await readJson(request);
+      try {
+        const { affectedRows } = await db.query(`
+          delete from glossary_passages p where p.id = $1 and not exists (
+            select 1 from glossary_entry_passages ep where ep.passage_id = p.id
+          )`, [passageId]);
+        if (affectedRows) return send(response, 200, { ok: true });
+        const { rows } = await db.query("select 1 from glossary_passages where id = $1", [passageId]);
+        if (!rows.length) return send(response, 404, { error: "This passage no longer exists." });
+      } catch (error) {
+        if (error.code !== "23503") throw error;
+      }
+      return send(response, 409, { error: "This passage is still attached to an entry and cannot be deleted." });
+    }
     if (request.method === "GET" && url.pathname === "/bibliography") {
       const { rows } = await db.query("select * from glossary_bibliography order by citation_key, id");
       return send(response, 200, rows);

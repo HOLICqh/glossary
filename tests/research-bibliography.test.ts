@@ -1,6 +1,17 @@
 import { expect, it } from "vitest";
 
-import { resolveBibliography } from "@/lib/research-bibliography";
+import { resolveBibliography, sortBibliography } from "@/lib/research-bibliography";
+
+it("sorts bibliography keys alphabetically without treating tones or italics markers as prefixes", () => {
+  const records = [
+    { id: "z", citation_key: "*Zhuāngzǐ*", reference_html: "<p>Zhuāngzǐ</p>" },
+    { id: "l", citation_key: "Liáng (1922)", reference_html: "<p>Liáng</p>" },
+    { id: "b", citation_key: "", reference_html: "<p><em>Bì Yuán</em></p>" },
+    { id: "a", citation_key: "Angus (1978)", reference_html: "<p>Angus</p>" }
+  ];
+  expect(sortBibliography(records).map(({ id }) => id)).toEqual(["a", "b", "l", "z"]);
+  expect(records[0].id).toBe("z");
+});
 
 it("matches title-only keys by locator, ignoring italics markers", () => {
   const records = [{ citationKey: " Zhuāngzǐ* ", text: "" }];

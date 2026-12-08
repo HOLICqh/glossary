@@ -75,6 +75,7 @@ export default async function HomePage({
         editor={role === "editor"}
         passageExportAvailable={role === "editor" && researchEnabled()}
         researchAvailable={researchEnabled()}
+        researchLibraryAvailable={role === "editor" && researchEnabled()}
         backHref={backHref}
         importStatus={params.import_status ?? ""}
         reverseSearch={linkTargets.length > 0}

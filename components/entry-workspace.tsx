@@ -20,7 +20,6 @@ export function EntryWorkspace({
   initiallyEditing = false,
   backHref = "/",
   showResearch = false,
-  showBibliographyImport = false,
   bodyProjection
 }: {
   entry: GlossaryEntry;
@@ -29,7 +28,6 @@ export function EntryWorkspace({
   initiallyEditing?: boolean;
   backHref?: string;
   showResearch?: boolean;
-  showBibliographyImport?: boolean;
   bodyProjection?: { body: string; legacy: string };
 }) {
   const headingEditorRef = useRef<NativeRichEditorHandle>(null);
@@ -388,8 +386,7 @@ export function EntryWorkspace({
               </ul>
             </div>
           ) : null}
-          {showResearch && <EntryResearchPanel entryId={entry.id} body={savedBodyHtml}
-            showBibliographyImport={showBibliographyImport} />}
+          {showResearch && <EntryResearchPanel entryId={entry.id} body={savedBodyHtml} />}
           <div className="entry-footer">
             <button
               type="button"

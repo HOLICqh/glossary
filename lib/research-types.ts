@@ -23,3 +23,11 @@ export type EntryResearch = {
   bibliography: ResearchReference[];
   manualReferences: string[];
 };
+
+export type ResearchLibraryData = {
+  passages: ResearchPassage[];
+  bibliography: ResearchReference[];
+  passageLinks: { entry_id: string; passage_id: string }[];
+  referenceLinks: { entry_id: string; reference_id: string }[];
+  entries: { id: string; heading: string; body: string }[];
+};
