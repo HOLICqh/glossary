@@ -53,6 +53,25 @@ export function stripHtmlTags(value: string): string {
   return decodeHtmlEntities(value).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 }
 
+export function headingItalicRuns(html: string): { text: string; italic: boolean }[] {
+  const runs: { text: string; italic: boolean }[] = [];
+  const parts = html.split(/(<!--[^]*?-->|<(?:[^<>"']|"[^"]*"|'[^']*')*>)/g);
+  let italicDepth = 0;
+
+  for (const [index, part] of parts.entries()) {
+    if (index % 2 === 0) {
+      if (part) runs.push({ text: decodeHtmlEntities(part), italic: italicDepth > 0 });
+    } else if (/^<(?:i|em)(?=[\s>])/i.test(part)) {
+      italicDepth++;
+    } else if (/^<\/(?:i|em)\s*>$/i.test(part)) {
+      italicDepth = Math.max(0, italicDepth - 1);
+    } else if (/^<br\b/i.test(part)) {
+      runs.push({ text: " ", italic: italicDepth > 0 });
+    }
+  }
+  return runs;
+}
+
 export function formatHeading(
   entry: Pick<GlossaryEntry, "headword_pinyin" | "headword_characters"> & { heading_rich_text?: string }
 ): string {
@@ -75,6 +94,14 @@ export function parseHeadingInput(heading: string): {
   headword_characters: string;
 } {
   const trimmed = heading.trim();
+  const titleStart = trimmed.indexOf("《");
+  const hanStart = trimmed.search(/\p{Script=Han}/u);
+  if (titleStart >= 0 && hanStart > titleStart && trimmed.endsWith("》")) {
+    return {
+      headword_pinyin: trimmed.slice(0, titleStart).trim(),
+      headword_characters: trimmed.slice(titleStart + 1, -1).trim()
+    };
+  }
   const match = trimmed.match(/^(?<pinyin>[^\p{Script=Han}]*?)(?:\s*(?<han>\p{Script=Han}.*))?$/u);
 
   return {
@@ -84,5 +111,10 @@ export function parseHeadingInput(heading: string): {
 }
 
 export function normalizeHeadingKey(heading: string): string {
-  return stripHtmlTags(heading).replace(/\s+/g, " ").trim().toLocaleLowerCase();
+  return stripHtmlTags(heading)
+    .replace(/\s+/g, " ")
+    .replace(/\s*《\s*/g, "《")
+    .replace(/\s*》\s*/g, "》")
+    .trim()
+    .toLocaleLowerCase();
 }

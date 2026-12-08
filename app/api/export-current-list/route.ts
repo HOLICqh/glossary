@@ -1,6 +1,8 @@
 import { getUserRole } from "@/lib/auth";
 import { exportEntriesToCurrentListRtf, exportEntriesToCurrentListText } from "@/lib/export";
 import { getRepository } from "@/lib/repository";
+import { getPassagesForExport, researchEnabled } from "@/lib/research-store";
+import type { PassageExportOptions } from "@/lib/research-types";
 
 export async function POST(request: Request) {
   if ((await getUserRole()) !== "editor") {
@@ -12,6 +14,7 @@ export async function POST(request: Request) {
     format?: "rtf" | "txt";
     stripTags?: boolean;
     kaiHeadwords?: boolean;
+    passages?: Partial<PassageExportOptions>;
   };
   const format = body.format ?? "rtf";
 
@@ -28,9 +31,24 @@ export async function POST(request: Request) {
     });
   }
 
+  const include = {
+    quotation: body.passages?.quotation === true,
+    translation: body.passages?.translation === true,
+    citation: body.passages?.citation === true
+  };
+  let research;
+  if (researchEnabled() && Object.values(include).some(Boolean)) {
+    try {
+      research = { include, byEntry: await getPassagesForExport(entries.map(({ id }) => id)) };
+    } catch {
+      return new Response("Could not load passage details. Please retry the export.", { status: 503 });
+    }
+  }
+
   return new Response(exportEntriesToCurrentListRtf(entries, {
     stripTags: body.stripTags,
-    kaiHeadwords: body.kaiHeadwords === true
+    kaiHeadwords: body.kaiHeadwords === true,
+    research
   }), {
     headers: {
       "Content-Type": "application/rtf; charset=utf-8",

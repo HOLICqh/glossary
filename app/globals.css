@@ -309,6 +309,34 @@ button {
   margin: 0 0 1em;
 }
 
+.research-records {
+  font-family: var(--entry-font);
+}
+
+.entry-body:has(+ .research-records .research-attestation) {
+  min-height: 0;
+}
+
+.entry-body:has(+ .research-records .research-attestation) > p:last-child,
+.entry-preview-body:has(+ .research-attestations .research-attestation) > p:last-child {
+  margin-bottom: 0.4em;
+}
+
+.research-attestation {
+  margin-top: 0;
+}
+
+.research-records p,
+.research-records .editor-surface {
+  font-family: var(--entry-font);
+  font-size: var(--entry-size);
+  line-height: 1.7;
+}
+
+.research-quotation {
+  font-family: "Glossary TW-Kai", var(--entry-font);
+}
+
 .line-clamp-6 {
   display: -webkit-box;
   -webkit-box-orient: vertical;

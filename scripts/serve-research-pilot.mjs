@@ -1,0 +1,183 @@
+import { createServer } from "node:http";
+import { createHash } from "node:crypto";
+import { realpath } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { sep } from "node:path";
+import { pathToFileURL } from "node:url";
+import { planBibliographyImport } from "../lib/bibliography-import.mjs";
+
+const [database, runtime] = process.argv.slice(2);
+if (!database || !runtime) throw new Error("Usage: node scripts/serve-research-pilot.mjs PILOT_DATABASE PGLITE_DIST");
+const path = await realpath(database);
+const temp = await realpath(tmpdir());
+if (!path.startsWith(temp + sep) ||
+    !/^glossary-(?:attestation-pilot|cutover-rehearsal)-[^/]+\/database$/.test(path.slice(temp.length + 1))) {
+  throw new Error("Only the disposable local pilot database is supported.");
+}
+const { PGlite } = await import(pathToFileURL(runtime + "/index.js"));
+const { pg_trgm } = await import(pathToFileURL(runtime + "/contrib/pg_trgm.js"));
+const db = new PGlite(path, { extensions: { pg_trgm } });
+const origins = new Set(["http://localhost:3000", "http://127.0.0.1:3000"]);
+
+function send(response, status, data) {
+  response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+  response.end(JSON.stringify(data));
+}
+
+async function readJson(request) {
+  let text = "";
+  for await (const chunk of request) {
+    text += chunk;
+    if (text.length > 1_000_000) throw new Error("Request too large.");
+  }
+  return JSON.parse(text);
+}
+
+const server = createServer(async (request, response) => {
+  const origin = request.headers.origin;
+  if ((origin && !origins.has(origin)) || (!origin && request.method !== "GET")) {
+    return send(response, 403, { error: "Only the local preview can modify the pilot." });
+  }
+  if (origin) response.setHeader("Access-Control-Allow-Origin", origin);
+  if (request.method === "OPTIONS") {
+    response.writeHead(204, {
+      "Access-Control-Allow-Methods": "GET, POST, PATCH",
+      "Access-Control-Allow-Headers": "Content-Type"
+    });
+    return response.end();
+  }
+  const url = new URL(request.url, "http://127.0.0.1:3147");
+  try {
+    if (request.method === "GET" && url.pathname === "/entries") {
+      const { rows } = await db.query(`
+        select e.id, headword_pinyin, headword_characters, count(ep.passage_id)::int as passage_count
+        from glossary_entries e left join glossary_entry_passages ep on ep.entry_id = e.id
+        group by e.id order by sort_key, e.id`);
+      return send(response, 200, rows);
+    }
+    if (request.method === "GET" && url.pathname === "/entry") {
+      const id = url.searchParams.get("id");
+      const { rows: [entry] } = await db.query("select heading_rich_text, body_rich_text from glossary_entries where id = $1", [id]);
+      if (!entry) return send(response, 404, { error: "Entry not found." });
+      const { rows: passages } = await db.query(`
+        select p.*, ep.ordinal, (select count(*)::int from glossary_entry_passages where passage_id = p.id) as uses
+        from glossary_entry_passages ep join glossary_passages p on p.id = ep.passage_id
+        where ep.entry_id = $1 order by ep.ordinal`, [id]);
+      const { rows: links } = await db.query("select reference_id from glossary_entry_references where entry_id = $1", [id]);
+      return send(response, 200, { ...entry, passages, manualReferences: links.map(({ reference_id }) => reference_id) });
+    }
+    if (request.method === "POST" && url.pathname === "/export-passages") {
+      const { ids } = await readJson(request);
+      if (!Array.isArray(ids) || ids.length > 100 || ids.some((id) => typeof id !== "string")) {
+        return send(response, 400, { error: "Invalid export entry IDs." });
+      }
+      const { rows } = await db.query(`
+        select ep.entry_id, ep.ordinal, p.* from glossary_entry_passages ep
+        join glossary_passages p on p.id = ep.passage_id
+        where ep.entry_id = any($1::uuid[]) order by ep.entry_id, ep.ordinal`, [ids]);
+      return send(response, 200, rows);
+    }
+    if (request.method === "GET" && url.pathname === "/passages") {
+      const { rows } = await db.query("select * from glossary_passages order by id");
+      return send(response, 200, rows);
+    }
+    if (request.method === "GET" && url.pathname === "/bibliography") {
+      const { rows } = await db.query("select * from glossary_bibliography order by citation_key, id");
+      return send(response, 200, rows);
+    }
+    if (request.method === "POST" && url.pathname === "/bibliography-import") {
+      const { source, token, keyOverrides = {} } = await readJson(request);
+      if (typeof source !== "string" || !source.trim() || source.length > 100_000) {
+        return send(response, 400, { error: "Paste between 1 and 100,000 characters." });
+      }
+      if (!keyOverrides || typeof keyOverrides !== "object" || Array.isArray(keyOverrides) ||
+          Object.entries(keyOverrides).some(([key, value]) => !/^[1-9]\d*$/.test(key) || typeof value !== "string" || value.length > 300)) {
+        return send(response, 400, { error: "Invalid citation key edits." });
+      }
+      const result = await db.transaction(async (tx) => {
+        const { rows } = await tx.query("select * from glossary_bibliography order by id");
+        const plan = planBibliographyImport(source, rows, keyOverrides);
+        const previewToken = createHash("sha256").update(JSON.stringify([source, Object.entries(keyOverrides).sort(), rows])).digest("hex");
+        if (token === undefined) return { status: 200, data: { plan, token: previewToken } };
+        if (token !== previewToken) {
+          return { status: 409, data: { error: "The bibliography changed after preview. Preview the import again." } };
+        }
+        let created = 0;
+        let updated = 0;
+        for (const item of plan) {
+          if (item.status === "new") {
+            await tx.query("insert into glossary_bibliography (citation_key, reference_html) values ($1, $2)", [item.key, item.html]);
+            created++;
+          } else if (item.status === "update") {
+            await tx.query("update glossary_bibliography set reference_html = $2 where id = $1", [item.id, item.html]);
+            updated++;
+          }
+        }
+        return { status: 200, data: { created, updated } };
+      });
+      return send(response, result.status, result.data);
+    }
+    if (request.method === "PATCH" && url.pathname === "/passage") {
+      const { id, quotation_html, translation_html, citation_html } = await readJson(request);
+      const result = await db.query("update glossary_passages set quotation_html = $2, translation_html = $3, citation_html = $4 where id = $1", [id, quotation_html, translation_html, citation_html]);
+      return send(response, result.affectedRows ? 200 : 404, { ok: !!result.affectedRows });
+    }
+    if (request.method === "POST" && url.pathname === "/passage") {
+      const { entryId, quotation_html, translation_html, citation_html } = await readJson(request);
+      await db.query(`
+        with passage as (
+          insert into glossary_passages (quotation_html, translation_html, citation_html)
+          values ($2, $3, $4) returning id
+        ), position as (
+          select coalesce(max(ordinal), 0) + 1 as ordinal from glossary_entry_passages where entry_id = $1
+        )
+        insert into glossary_entry_passages select $1, position.ordinal, passage.id from position, passage
+      `, [entryId, quotation_html, translation_html, citation_html]);
+      return send(response, 200, { ok: true });
+    }
+    if (request.method === "POST" && url.pathname === "/attach") {
+      const { entryId, passageId } = await readJson(request);
+      await db.query(`
+        insert into glossary_entry_passages (entry_id, ordinal, passage_id)
+        select $1::uuid, coalesce(max(ordinal), 0) + 1, $2::uuid
+        from glossary_entry_passages where entry_id = $1
+        having not coalesce(bool_or(passage_id = $2), false)`, [entryId, passageId]);
+      return send(response, 200, { ok: true });
+    }
+    if (request.method === "POST" && url.pathname === "/detach") {
+      const { entryId, passageId, ordinal } = await readJson(request);
+      await db.query("delete from glossary_entry_passages where entry_id = $1 and passage_id = $2 and ordinal = $3",
+        [entryId, passageId, ordinal]);
+      return send(response, 200, { ok: true });
+    }
+    if (request.method === "POST" && url.pathname === "/bibliography") {
+      const { id, citation_key, reference_html } = await readJson(request);
+      const { rows: [record] } = await db.query(`
+        insert into glossary_bibliography (id, citation_key, reference_html)
+        values (coalesce($1::uuid, gen_random_uuid()), $2, $3)
+        on conflict (id) do update set citation_key = excluded.citation_key, reference_html = excluded.reference_html
+        returning *`, [id || null, citation_key, reference_html]);
+      return send(response, 200, record);
+    }
+    if (request.method === "POST" && url.pathname === "/reference-link") {
+      const { entryId, referenceId } = await readJson(request);
+      await db.query("insert into glossary_entry_references values ($1, $2) on conflict do nothing", [entryId, referenceId]);
+      return send(response, 200, { ok: true });
+    }
+    send(response, 404, { error: "Unknown pilot endpoint." });
+  } catch (error) {
+    console.error(error);
+    send(response, 400, { error: "The pilot database could not complete that request." });
+  }
+}).listen(Number(process.env.GLOSSARY_RESEARCH_PILOT_PORT) || 3147, "127.0.0.1", () => {
+  console.log("Disposable glossary pilot ready on 127.0.0.1:" + server.address().port);
+});
+
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.once(signal, () => server.close(() => {
+    db.close().catch((error) => {
+      console.error(error);
+      process.exitCode = 1;
+    });
+  }));
+}

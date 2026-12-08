@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
+import { EntryResearchPanel } from "@/components/entry-research";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { containsPlaceholderTag, renderViewBodyHtml } from "@/lib/body";
-import { formatHeading, normalizeHeadingKey, renderHeadingHtml, stripHtmlTags } from "@/lib/heading";
+import { containsPlaceholderTag, renderViewBodyHtml, splitEditorialNote } from "@/lib/body";
+import { formatHeading, headingItalicRuns, normalizeHeadingKey, renderHeadingHtml, stripHtmlTags } from "@/lib/heading";
 import { normalizeCompactSearchText, normalizeSearchText, tokens } from "@/lib/pinyin";
 import type { GlossaryEntry, HeadingOption } from "@/lib/types";
 import {
@@ -17,23 +18,31 @@ export function EntryWorkspace({
   canEdit,
   headingOptions,
   initiallyEditing = false,
-  backHref = "/"
+  backHref = "/",
+  showResearch = false,
+  showBibliographyImport = false,
+  bodyProjection
 }: {
   entry: GlossaryEntry;
   canEdit: boolean;
   headingOptions: HeadingOption[];
   initiallyEditing?: boolean;
   backHref?: string;
+  showResearch?: boolean;
+  showBibliographyImport?: boolean;
+  bodyProjection?: { body: string; legacy: string };
 }) {
   const headingEditorRef = useRef<NativeRichEditorHandle>(null);
   const bodyEditorRef = useRef<NativeRichEditorHandle>(null);
+  const linkEditorRef = useRef<(() => NativeRichEditorHandle | null) | null>(null);
+  const linkPickerRef = useRef<HTMLDivElement>(null);
   const saveTimerRef = useRef<number | null>(null);
   const revisionRef = useRef(entry.updated_at);
   const conflictedRef = useRef(false);
   const saveQueueRef = useRef(Promise.resolve(true));
   const [conflicted, setConflicted] = useState(false);
   const savedHeadingHtmlRef = useRef(formatHeading(entry));
-  const savedBodyHtmlRef = useRef(entry.body_rich_text);
+  const savedBodyHtmlRef = useRef(bodyProjection?.body ?? entry.body_rich_text);
   const [isEditing, setIsEditing] = useState(initiallyEditing);
   const [savedHeadingHtml, setSavedHeadingHtml] = useState(savedHeadingHtmlRef.current);
   const [savedBodyHtml, setSavedBodyHtml] = useState(savedBodyHtmlRef.current);
@@ -89,6 +98,8 @@ export function EntryWorkspace({
       return true;
     }
 
+    const { body, note } = splitEditorialNote(bodyHtml);
+    const storedBody = bodyProjection ? body + bodyProjection.legacy + note : bodyHtml;
     const response = await fetch("/api/entries", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -97,7 +108,7 @@ export function EntryWorkspace({
         revision: revisionRef.current,
         heading_html: headingHtml,
         heading_text: headingText,
-        body_rich_text: bodyHtml
+        body_rich_text: storedBody
       })
     });
 
@@ -128,7 +139,7 @@ export function EntryWorkspace({
     setSavedBodyHtml(bodyHtml);
     setSaveState("saved");
     return true;
-  }, [entry.id]);
+  }, [bodyProjection, entry.id]);
 
   const persist = useCallback(() => {
     const next = saveQueueRef.current.then(saveDraft).catch(() => {
@@ -157,13 +168,17 @@ export function EntryWorkspace({
     }, 800);
   }, [canEdit, isEditing, persist]);
 
-  function openLinkPicker() {
-    const text = bodyEditorRef.current?.captureSelectionText() ?? "";
+  function openLinkPicker(getEditor = () => bodyEditorRef.current) {
+    const text = getEditor()?.captureSelectionText() ?? "";
     if (!text) {
+      setError("Select text in the field you want to link first.");
+      setSaveState("error");
       return;
     }
+    linkEditorRef.current = getEditor;
     setLinkQuery(text);
     setShowLinkPicker(true);
+    requestAnimationFrame(() => linkPickerRef.current?.scrollIntoView({ block: "nearest" }));
   }
 
   async function convertSelectionToPinyin() {
@@ -244,10 +259,9 @@ export function EntryWorkspace({
       ]);
     }
 
-    bodyEditorRef.current?.insertLink(`/entries/${targetId}`, targetId);
+    linkEditorRef.current?.()?.insertLink(`/entries/${targetId}`, targetId);
     setShowLinkPicker(false);
     setLinkQuery("");
-    schedulePersist();
   }
 
   return (
@@ -333,10 +347,8 @@ export function EntryWorkspace({
             </button>
             <button
               type="button"
-              onMouseDown={(event) => {
-                event.preventDefault();
-                openLinkPicker();
-              }}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => openLinkPicker()}
             >
               Hotlink selection
             </button>
@@ -350,7 +362,7 @@ export function EntryWorkspace({
             onDirty={schedulePersist}
           />
           {showLinkPicker ? (
-            <div className="link-picker">
+            <div className="link-picker" ref={linkPickerRef}>
               <div className="link-picker-header">
                 <strong>Link selection</strong>
                 <button type="button" onClick={() => setShowLinkPicker(false)}>
@@ -362,20 +374,22 @@ export function EntryWorkspace({
                   <li key={option.id}>
                     <button
                       type="button"
-                      onMouseDown={(event) => {
-                        event.preventDefault();
-                        void applyLink(option);
-                      }}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => void applyLink(option)}
                     >
                       {option.create
                         ? `Create new "${stripHtmlTags(option.heading)}"`
-                        : stripHtmlTags(option.heading)}
+                        : headingItalicRuns(option.heading).map(({ text, italic }, index) =>
+                            italic ? <i key={index}>{text}</i> : text
+                          )}
                     </button>
                   </li>
                 ))}
               </ul>
             </div>
           ) : null}
+          {showResearch && <EntryResearchPanel entryId={entry.id} body={savedBodyHtml}
+            showBibliographyImport={showBibliographyImport} />}
           <div className="entry-footer">
             <button
               type="button"
@@ -402,6 +416,7 @@ export function EntryWorkspace({
         <>
           <h1 dangerouslySetInnerHTML={{ __html: renderHeadingHtml(savedHeadingHtml) }} />
           <div className="entry-body" dangerouslySetInnerHTML={{ __html: renderedBody }} />
+          {showResearch && <EntryResearchPanel entryId={entry.id} body={savedBodyHtml} readOnly />}
         </>
       )}
     </article>

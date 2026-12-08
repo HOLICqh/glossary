@@ -7,6 +7,30 @@ import {
 import { sampleEntries } from "@/lib/sample-data";
 
 describe("export helpers", () => {
+  it("exports selected passage fields with original numbering and formatting", () => {
+    const entry = { ...sampleEntries[0], body_rich_text: "<p>Main body.</p>" };
+    const passage = {
+      id: "passage", ordinal: 4, quotation_html: "<p>狗</p>",
+      translation_html: "<p><em>A dog 狗</em></p>", citation_html: "<p><em>Source</em>: 59</p>"
+    };
+    const byEntry = new Map([[entry.id, [
+      passage, { ...passage, ordinal: 2, citation_html: "" }
+    ]]]);
+    const render = (quotation: boolean, translation: boolean, citation: boolean) =>
+      exportEntriesToCurrentListRtf([entry], { research: { byEntry, include: { quotation, translation, citation } } });
+    expect(render(false, false, false)).toBe(exportEntriesToCurrentListRtf([entry]));
+    const citations = render(false, false, true);
+    expect(citations).toContain("\\line [4] {\\i Source}: 59");
+    expect(citations).not.toContain("[2]");
+    expect(citations).not.toContain("A dog");
+    expect(citations).not.toContain("\\u29399?");
+    expect(render(true, false, false)).toContain("\\line [2] {\\f1 \\u29399?}\\line [4] {\\f1 \\u29399?}");
+    expect(render(false, true, false)).toContain("\\line [2] {\\i A dog {\\f1 \\u29399?}}");
+    expect(render(true, true, true)).toContain("\\line [4] {\\f1 \\u29399?}\\line {\\i A dog {\\f1 \\u29399?}}\\line {\\i Source}: 59");
+    expect(citations).toContain("{\\f0\\froman Times New Roman;}");
+    expect(citations).toContain("{\\f1\\fnil\\fcharset136 Kaiti TC;}");
+  });
+
   it("removes tags and editorial notes together when requested", () => {
     const entries = [{ ...sampleEntries[0], body_rich_text: "<p>Body #draft</p><p>%% Editorial note</p>" }];
     for (const exportList of [exportEntriesToCurrentListRtf, exportEntriesToCurrentListText]) {
@@ -92,8 +116,8 @@ describe("export helpers", () => {
     ]);
 
     expect(rtf).toContain("\\i M\\u242?z\\u464? ji\\u257?ng\\u468?\\i0");
-    expect(rtf).toContain("\\i M\\u242?z\\u464? ji\\u257?ng\\u468?\\i0\\~\\u22696?\\u23376?\\u38290?");
-    expect(rtf).toContain("\\u22696?\\u23376?\\u38290?");
+    expect(rtf).toContain("\\i M\\u242?z\\u464? ji\\u257?ng\\u468?\\i0\\~\\u22696?\\u23376?\\u-27246?");
+    expect(rtf).toContain("\\u22696?\\u23376?\\u-27246?");
   });
 
   it("repairs missing pinyin-hanzi spacing from malformed stored heading fields", () => {
@@ -106,7 +130,7 @@ describe("export helpers", () => {
       }
     ]);
 
-    expect(rtf).toContain("D\\u224?oz\\u224?ng\\~\\u36947?\\u34255?");
+    expect(rtf).toContain("D\\u224?oz\\u224?ng\\~\\u-28589?\\u-31281?");
   });
 
   it("can strip hashtags from plain-text current-list export", () => {

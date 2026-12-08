@@ -1,0 +1,205 @@
+import { env } from "@/lib/env";
+import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { planBibliographyImport } from "@/lib/bibliography-import.mjs";
+import { getSupabaseAdmin } from "@/lib/supabase-server";
+import type { AttachedPassage, EntryResearch, ResearchPassage, ResearchReference } from "@/lib/research-types";
+
+export const localPilot = () => process.env.NODE_ENV === "development" &&
+  process.env.GLOSSARY_RESEARCH_LOCAL_PILOT === "true" && !env.supabaseUrl;
+const pilotOrigin = () => "http://127.0.0.1:" + (Number(process.env.GLOSSARY_RESEARCH_PILOT_PORT) || 3147);
+
+export function researchEnabled(): boolean {
+  return localPilot() || Boolean(env.supabaseUrl && env.supabaseSecretKey &&
+    process.env.GLOSSARY_RESEARCH_STAGING_URL === env.supabaseUrl);
+}
+
+export async function importResearchBibliography(
+  source: string, token?: string, keyOverrides: Record<string, string> = {}
+): Promise<Response> {
+  if (!source.trim()) return Response.json({ error: "Paste at least one reference." }, { status: 400 });
+  if (localPilot()) {
+    return fetch(pilotOrigin() + "/bibliography-import", {
+      method: "POST",
+      headers: { Origin: "http://localhost:3000", "Content-Type": "application/json" },
+      body: JSON.stringify({ source, token, keyOverrides })
+    });
+  }
+  const db = getSupabaseAdmin();
+  const catalogue = await getBibliographyCatalogue();
+  const previewToken = createHash("sha256")
+    .update(JSON.stringify([source, Object.entries(keyOverrides).sort(), catalogue])).digest("hex");
+  const conflict = () => Response.json({ error: "The bibliography changed after preview. Preview the import again." }, { status: 409 });
+  if (token !== undefined && token !== previewToken) return conflict();
+  const plan = planBibliographyImport(source, catalogue, keyOverrides);
+  if (token === undefined) return Response.json({ plan, token: previewToken });
+  const changes = plan.flatMap((item) => {
+    if (item.status !== "new" && item.status !== "update") return [];
+    const existing = item.id ? catalogue.find(({ id }) => id === item.id) : undefined;
+    return [{ id: existing?.id ?? null, citation_key: existing?.citation_key ?? item.key, reference_html: item.html }];
+  });
+  const { data, error } = await db.rpc("apply_glossary_bibliography_import", {
+    expected_catalogue: catalogue, changes
+  });
+  if (error) throw new Error(error.message);
+  return data === null ? conflict() : Response.json(data);
+}
+
+export async function migratedPassageCount(entryId: string): Promise<number | undefined> {
+  if (!localPilot()) return undefined;
+  try {
+    const manifest = JSON.parse(await readFile("data/research-migrated.json", "utf8")) as Record<string, number>;
+    return manifest[entryId];
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return undefined;
+  }
+}
+
+async function pilot<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+  const response = await fetch(pilotOrigin() + path, {
+    method,
+    cache: "no-store",
+    headers: { Origin: "http://localhost:3000", "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body)
+  });
+  if (!response.ok) throw new Error("Local pilot request failed.");
+  return response.json() as Promise<T>;
+}
+
+function checked<T>(result: { data: T | null; error: { message: string } | null }): T {
+  if (result.error || result.data === null) throw new Error(result.error?.message ?? "Research record not found.");
+  return result.data;
+}
+
+async function getBibliographyCatalogue(): Promise<ResearchReference[]> {
+  const db = getSupabaseAdmin();
+  const catalogue: ResearchReference[] = [];
+  const pageSize = 250;
+  for (let start = 0; ; start += pageSize) {
+    const page = checked(await db.from("glossary_bibliography").select("id, citation_key, reference_html")
+      .order("id").range(start, start + pageSize - 1));
+    catalogue.push(...page);
+    if (page.length < pageSize) return catalogue;
+  }
+}
+
+export async function getEntryResearch(id: string): Promise<EntryResearch> {
+  if (localPilot()) {
+    const [entry, bibliography] = await Promise.all([
+      pilot<{ passages: AttachedPassage[]; manualReferences: string[] }>("/entry?id=" + id),
+      pilot<ResearchReference[]>("/bibliography")
+    ]);
+    return { passages: entry.passages, bibliography, manualReferences: entry.manualReferences };
+  }
+  const db = getSupabaseAdmin();
+  const [passages, bibliography, links] = await Promise.all([
+    db.from("glossary_entry_passages").select("ordinal, glossary_passages(*)").eq("entry_id", id).order("ordinal"),
+    getBibliographyCatalogue(),
+    db.from("glossary_entry_references").select("reference_id").eq("entry_id", id)
+  ]);
+  const rows = checked(passages) as unknown as { ordinal: number; glossary_passages: ResearchPassage }[];
+  return {
+    passages: rows.map(({ ordinal, glossary_passages }) => ({ ...glossary_passages, ordinal })),
+    bibliography: bibliography.sort((a, b) => a.citation_key.localeCompare(b.citation_key)),
+    manualReferences: checked(links).map(({ reference_id }) => reference_id)
+  };
+}
+
+export async function getPassageCatalogue(): Promise<ResearchPassage[]> {
+  if (localPilot()) return pilot("/passages");
+  const catalogue: ResearchPassage[] = [];
+  const pageSize = 250;
+  for (let start = 0; ; start += pageSize) {
+    const page = checked(await getSupabaseAdmin().from("glossary_passages")
+      .select("id, quotation_html, translation_html, citation_html").order("id")
+      .range(start, start + pageSize - 1));
+    catalogue.push(...page);
+    if (page.length < pageSize) return catalogue;
+  }
+}
+
+export async function getPassagesForExport(ids: string[]): Promise<Map<string, AttachedPassage[]>> {
+  const result = new Map<string, AttachedPassage[]>();
+  function add(id: string, passage: AttachedPassage) {
+    if (!result.has(id)) result.set(id, []);
+    result.get(id)!.push(passage);
+  }
+  for (let start = 0; start < ids.length; start += 100) {
+    const entryIds = ids.slice(start, start + 100);
+    if (localPilot()) {
+      const rows = await pilot<(AttachedPassage & { entry_id: string })[]>("/export-passages", "POST", { ids: entryIds });
+      rows.forEach(({ entry_id, ...passage }) => add(entry_id, passage));
+      continue;
+    }
+    const pageSize = 250;
+    for (let offset = 0; ; offset += pageSize) {
+      const rows = checked(await getSupabaseAdmin().from("glossary_entry_passages")
+        .select("entry_id, ordinal, glossary_passages(id, quotation_html, translation_html, citation_html)")
+        .in("entry_id", entryIds).order("entry_id").order("ordinal")
+        .range(offset, offset + pageSize - 1)) as unknown as {
+          entry_id: string; ordinal: number; glossary_passages: ResearchPassage;
+        }[];
+      rows.forEach(({ entry_id, ordinal, glossary_passages }) => add(entry_id, { ...glossary_passages, ordinal }));
+      if (rows.length < pageSize) break;
+    }
+  }
+  return result;
+}
+
+export async function saveResearchPassage(id: string, passage: ResearchPassage): Promise<void> {
+  if (localPilot()) {
+    await pilot("/passage", passage.id ? "PATCH" : "POST", { ...passage, entryId: id });
+    return;
+  }
+  const db = getSupabaseAdmin();
+  const { id: passageId, ...fields } = passage;
+  if (passageId) {
+    checked(await db.from("glossary_passages").update(fields).eq("id", passageId).select("id").single());
+  } else {
+    const { error } = await db.rpc("create_glossary_attestation", { target_entry: id, ...fields });
+    if (error) throw new Error(error.message);
+  }
+}
+
+export async function attachResearchPassage(entryId: string, passageId: string): Promise<void> {
+  if (localPilot()) {
+    await pilot("/attach", "POST", { entryId, passageId });
+    return;
+  }
+  const { error } = await getSupabaseAdmin().rpc("attach_glossary_attestation", {
+    target_entry: entryId, target_passage: passageId
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function detachResearchPassage(entryId: string, passageId: string, ordinal: number): Promise<void> {
+  if (localPilot()) {
+    await pilot("/detach", "POST", { entryId, passageId, ordinal });
+    return;
+  }
+  const { error } = await getSupabaseAdmin().from("glossary_entry_passages").delete()
+    .eq("entry_id", entryId).eq("ordinal", ordinal).eq("passage_id", passageId);
+  if (error) throw new Error(error.message);
+}
+
+export async function saveResearchReference(reference: ResearchReference): Promise<void> {
+  if (localPilot()) {
+    await pilot("/bibliography", "POST", reference);
+    return;
+  }
+  const { id, ...fields } = reference;
+  const table = getSupabaseAdmin().from("glossary_bibliography");
+  checked(await (id ? table.update(fields).eq("id", id) : table.insert(fields)).select("id").single());
+}
+
+export async function linkResearchReference(entryId: string, referenceId: string): Promise<void> {
+  if (localPilot()) {
+    await pilot("/reference-link", "POST", { entryId, referenceId });
+    return;
+  }
+  const { error } = await getSupabaseAdmin().from("glossary_entry_references").upsert(
+    { entry_id: entryId, reference_id: referenceId }, { ignoreDuplicates: true }
+  );
+  if (error) throw new Error(error.message);
+}

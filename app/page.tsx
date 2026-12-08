@@ -5,6 +5,7 @@ import { getUserRole } from "@/lib/auth";
 import { containsPlaceholderTag, omitEditorialNote, splitEditorialNote } from "@/lib/body";
 import { getRepository } from "@/lib/repository";
 import { findLinkingEntries } from "@/lib/rich-text";
+import { researchEnabled } from "@/lib/research-store";
 
 export const dynamic = "force-dynamic";
 
@@ -72,6 +73,8 @@ export default async function HomePage({
       <EntryList
         entries={visibleEntries}
         editor={role === "editor"}
+        passageExportAvailable={role === "editor" && researchEnabled()}
+        researchAvailable={researchEnabled()}
         backHref={backHref}
         importStatus={params.import_status ?? ""}
         reverseSearch={linkTargets.length > 0}

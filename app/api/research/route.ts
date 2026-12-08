@@ -1,0 +1,72 @@
+import { z } from "zod";
+import { getUserRole } from "@/lib/auth";
+import { containsPlaceholderTag } from "@/lib/body";
+import { publicEntryResearch } from "@/lib/public-research";
+import { getRepository } from "@/lib/repository";
+import {
+  attachResearchPassage, detachResearchPassage, getEntryResearch, getPassageCatalogue, linkResearchReference,
+  importResearchBibliography, researchEnabled, saveResearchPassage, saveResearchReference
+} from "@/lib/research-store";
+
+const id = z.string().uuid();
+const optionalId = z.union([id, z.literal("")]);
+const html = z.string().max(100_000);
+const action = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("passage"), entryId: id, passage: z.object({
+    id: optionalId, quotation_html: html.min(1), translation_html: html, citation_html: html
+  }) }),
+  z.object({ type: z.literal("attach"), entryId: id, passageId: id }),
+  z.object({ type: z.literal("detach"), entryId: id, passageId: id, ordinal: z.number().int().min(1).max(2147483647) }),
+  z.object({ type: z.literal("reference"), reference: z.object({
+    id: optionalId, citation_key: z.string().max(300), reference_html: html.min(1)
+  }) }),
+  z.object({ type: z.literal("reference-link"), entryId: id, referenceId: id }),
+  z.object({
+    type: z.literal("bibliography-import"), source: html.min(1), token: z.string().length(64).optional(),
+    keyOverrides: z.record(z.string().regex(/^[1-9]\d*$/), z.string().max(300)).optional()
+  })
+]);
+
+async function blocked() {
+  if (!researchEnabled()) return new Response(null, { status: 404 });
+  if ((await getUserRole()) !== "editor") return new Response(null, { status: 403 });
+  return null;
+}
+
+export async function GET(request: Request) {
+  if (!researchEnabled()) return new Response(null, { status: 404 });
+  const editor = (await getUserRole()) === "editor";
+  const params = new URL(request.url).searchParams;
+  if (params.get("catalogue") === "1") {
+    return editor ? Response.json(await getPassageCatalogue()) : new Response(null, { status: 403 });
+  }
+  const entryId = id.safeParse(params.get("entry"));
+  if (!entryId.success) return new Response(null, { status: 400 });
+  if (editor) return Response.json(await getEntryResearch(entryId.data));
+  const entry = await getRepository().getById(entryId.data);
+  if (!entry || containsPlaceholderTag(entry.body_rich_text)) return new Response(null, { status: 404 });
+  return Response.json(publicEntryResearch(await getEntryResearch(entry.id), entry.body_rich_text), {
+    headers: { "Cache-Control": "private, no-store" }
+  });
+}
+
+export async function POST(request: Request) {
+  const denied = await blocked();
+  if (denied) return denied;
+  const input = action.safeParse(await request.json().catch(() => null));
+  if (!input.success) return new Response(null, { status: 400 });
+  const data = input.data;
+  if (data.type === "bibliography-import") {
+    try {
+      return await importResearchBibliography(data.source, data.token, data.keyOverrides);
+    } catch {
+      return Response.json({ error: "Could not import bibliography. No batch was confirmed." }, { status: 503 });
+    }
+  }
+  if (data.type === "passage") await saveResearchPassage(data.entryId, data.passage);
+  if (data.type === "attach") await attachResearchPassage(data.entryId, data.passageId);
+  if (data.type === "detach") await detachResearchPassage(data.entryId, data.passageId, data.ordinal);
+  if (data.type === "reference") await saveResearchReference(data.reference);
+  if (data.type === "reference-link") await linkResearchReference(data.entryId, data.referenceId);
+  return Response.json({ ok: true });
+}

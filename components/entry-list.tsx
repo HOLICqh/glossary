@@ -8,18 +8,23 @@ import { FileMenu } from "@/components/file-menu";
 import { containsPlaceholderTag, renderViewBodyHtml } from "@/lib/body";
 import { formatHeading, renderHeadingHtml } from "@/lib/heading";
 import { normalizeTagValue, summarizeTags } from "@/lib/tag-helpers";
+import type { PassageExportOptions } from "@/lib/research-types";
 import type { GlossaryEntry } from "@/lib/types";
 
 export function EntryList({
   entries,
   editor,
   backHref,
+  passageExportAvailable = false,
+  researchAvailable = false,
   importStatus = "",
   reverseSearch = false
 }: {
   entries: GlossaryEntry[];
   editor: boolean;
   backHref: string;
+  passageExportAvailable?: boolean;
+  researchAvailable?: boolean;
   importStatus?: string;
   reverseSearch?: boolean;
 }) {
@@ -33,6 +38,7 @@ export function EntryList({
   const [tagActionPending, setTagActionPending] = useState<"add" | "remove" | "">("");
   const [stripTagsOnExport, setStripTagsOnExport] = useState(true);
   const [kaiHeadwords, setKaiHeadwords] = useState(true);
+  const [passages, setPassages] = useState<PassageExportOptions>({ quotation: false, translation: false, citation: false });
   const allSelected = useMemo(
     () => entries.length > 0 && entries.every((entry) => selectedIds.includes(entry.id)),
     [entries, selectedIds]
@@ -139,7 +145,8 @@ export function EntryList({
           ids: selectedIds,
           format,
           stripTags: stripTagsOnExport,
-          kaiHeadwords
+          kaiHeadwords,
+          passages: passageExportAvailable ? passages : undefined
         })
       });
 
@@ -328,6 +335,19 @@ export function EntryList({
                     />
                     Bold pinyin, Kai Hanzi
                   </label>
+                  {passageExportAvailable && (
+                    <fieldset>
+                      <legend>Include passage details</legend>
+                      {([["quotation", "Chinese quotations"], ["translation", "Translations"], ["citation", "Passage citations"]] as const)
+                        .map(([key, label]) => (
+                          <label className="file-menu-option" key={key}>
+                            <input type="checkbox" checked={passages[key]}
+                              onChange={(event) => setPassages({ ...passages, [key]: event.target.checked })} />
+                            {label}
+                          </label>
+                        ))}
+                    </fieldset>
+                  )}
                 </div>
               </details>
               <button
@@ -442,7 +462,13 @@ export function EntryList({
               </div>
             ) : (
               <div className="panel entry-preview-card entry-preview-card-public">
-                <h2 dangerouslySetInnerHTML={{ __html: renderHeadingHtml(formatHeading(entry)) }} />
+                {researchAvailable ? (
+                  <h2>
+                    <Link href={`/entries/${entry.id}?back=${encodeURIComponent(backHref)}`}
+                      scroll={false} className="entry-preview-heading-link" onClick={rememberScrollPosition}
+                      dangerouslySetInnerHTML={{ __html: renderHeadingHtml(formatHeading(entry)) }} />
+                  </h2>
+                ) : <h2 dangerouslySetInnerHTML={{ __html: renderHeadingHtml(formatHeading(entry)) }} />}
                 <div
                   className="entry-preview-body"
                   dangerouslySetInnerHTML={{

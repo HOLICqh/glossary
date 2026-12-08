@@ -4,6 +4,8 @@ import { Document, Packer, Paragraph, TextRun } from "docx";
 import { splitEditorialNote, stripHashtagsFromHtml } from "@/lib/body";
 import { formatHeading, parseHeadingInput, stripHtmlTags } from "@/lib/heading";
 import { containsHan } from "@/lib/pinyin";
+import { splitPassageCitation } from "@/lib/passage-citation.mjs";
+import type { AttachedPassage, PassageExportOptions } from "@/lib/research-types";
 import type { GlossaryEntry } from "@/lib/types";
 
 function domParagraphs(html: string): TextRun[][] {
@@ -115,8 +117,13 @@ export function exportEntriesToCurrentListText(
 
 export function exportEntriesToCurrentListRtf(
   entries: GlossaryEntry[],
-  options: { stripTags?: boolean; kaiHeadwords?: boolean } = {}
+  options: {
+    stripTags?: boolean;
+    kaiHeadwords?: boolean;
+    research?: { include: PassageExportOptions; byEntry: ReadonlyMap<string, AttachedPassage[]> };
+  } = {}
 ): string {
+  let hasPassageDetails = false;
   const lines = sortEntriesForExport(entries).map((entry) => {
     const heading = exportHeadingRtf(entry, options.kaiHeadwords);
     const sourceBody = options.stripTags
@@ -124,23 +131,49 @@ export function exportEntriesToCurrentListRtf(
       : entry.body_rich_text;
     const body = htmlToInlineRtf(sourceBody);
     const bodyRtf = body && options.kaiHeadwords ? `{\\f0 ${body}}` : body;
-    return `${heading}${bodyRtf ? `\\~${bodyRtf}` : ""}`.trim();
+    const passages = options.research?.byEntry.get(entry.id);
+    const details = passages?.length && options.research
+      ? passageDetailsRtf(passages, options.research.include, options.stripTags)
+      : "";
+    if (details) hasPassageDetails = true;
+    return `${heading}${bodyRtf ? `\\~${bodyRtf}` : ""}${details}`.trim();
   });
 
-  const fonts = options.kaiHeadwords
+  const fonts = options.kaiHeadwords || hasPassageDetails
     ? "{\\fonttbl{\\f0\\froman Times New Roman;}{\\f1\\fnil\\fcharset136 Kaiti TC;}}"
     : "";
   return `{\\rtf1\\ansi\\deff0${fonts}\n${lines.join("\\par\\par\n")}\\par\n}`;
 }
 
+function passageDetailsRtf(passages: AttachedPassage[], include: PassageExportOptions, stripTags?: boolean): string {
+  const { window } = new JSDOM();
+  try {
+    return passages.slice().sort((a, b) => a.ordinal - b.ordinal).map((passage) => {
+      const { quotationHtml, citationHtml } = stripHtmlTags(passage.citation_html)
+        ? { quotationHtml: passage.quotation_html, citationHtml: passage.citation_html }
+        : splitPassageCitation(passage.quotation_html, window.document);
+      const fields = [
+        include.quotation ? quotationHtml : "",
+        include.translation ? passage.translation_html : "",
+        include.citation ? citationHtml : ""
+      ].map((html) => stripTags ? stripHashtagsFromHtml(splitEditorialNote(html).body) : html)
+        .filter((html) => stripHtmlTags(html).trim())
+        .map((html) => htmlToInlineRtf(html, { passageFonts: true }));
+      return fields.length ? `\\line [${passage.ordinal}] ${fields.join("\\line ")}` : "";
+    }).join("");
+  } finally {
+    window.close();
+  }
+}
+
 function escapeRtf(value: string): string {
-  return Array.from(value)
+  return value.split("")
     .map((char) => {
       if (char === "\\" || char === "{" || char === "}") {
         return `\\${char}`;
       }
-      const code = char.codePointAt(0) ?? 0;
-      return code > 127 ? `\\u${code}?` : char;
+      const code = char.charCodeAt(0);
+      return code > 127 ? `\\u${code > 32767 ? code - 65536 : code}?` : char;
     })
     .join("");
 }
@@ -207,12 +240,14 @@ function htmlToInlineRtf(
   options: {
     preserveBold?: boolean;
     preserveItalics?: boolean;
+    passageFonts?: boolean;
   } = {}
 ): string {
   const dom = new JSDOM(`<body>${html}</body>`);
   const pieces = Array.from(dom.window.document.body.childNodes).flatMap((node) =>
     serializeNode(node, dom.window.Node, options)
   );
+  dom.window.close();
   return pieces.join("").replace(/\s+/g, " ").trim();
 }
 
@@ -222,10 +257,14 @@ function serializeNode(
   options: {
     preserveBold?: boolean;
     preserveItalics?: boolean;
+    passageFonts?: boolean;
   }
 ): string[] {
   if (node.nodeType === NodeCtor.TEXT_NODE) {
-    return [escapeRtf(node.textContent ?? "")];
+    const text = node.textContent ?? "";
+    if (!options.passageFonts) return [escapeRtf(text)];
+    return text.split(/([\p{Script=Han}\u3000-\u303f\uff01-\uff60]+)/u)
+      .map((part, index) => index % 2 ? `{\\f1 ${escapeRtf(part)}}` : escapeRtf(part));
   }
 
   if (node.nodeType !== NodeCtor.ELEMENT_NODE) {
