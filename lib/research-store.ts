@@ -95,6 +95,21 @@ async function getBibliographyCatalogue(): Promise<ResearchReference[]> {
   }
 }
 
+export async function getBibliographyForExport(ids: string[]): Promise<ResearchReference[]> {
+  if (!ids.length) return [];
+  if (localPilot()) {
+    const selected = new Set(ids);
+    return (await pilot<ResearchReference[]>("/bibliography")).filter(({ id }) => selected.has(id));
+  }
+  const db = getSupabaseAdmin();
+  const references: ResearchReference[] = [];
+  for (let start = 0; start < ids.length; start += 100) {
+    references.push(...checked(await db.from("glossary_bibliography").select("id, citation_key, reference_html")
+      .in("id", ids.slice(start, start + 100))));
+  }
+  return references;
+}
+
 export async function getEntryResearch(id: string): Promise<EntryResearch> {
   if (localPilot()) {
     const [entry, bibliography] = await Promise.all([

@@ -1,4 +1,5 @@
 import {
+  exportBibliographyToRtf,
   exportEntriesToCurrentListText,
   exportEntriesToCurrentListRtf,
   exportEntriesToRtf,
@@ -7,6 +8,19 @@ import {
 import { sampleEntries } from "@/lib/sample-data";
 
 describe("export helpers", () => {
+  it("exports alphabetized bibliography paragraphs with shared fonts, italics, and optional editorial material", () => {
+    const references = [
+      { id: "z", citation_key: "Zhu (2000)", reference_html: "<p>Zhu. <em>Second 犬</em>.</p>" },
+      { id: "a", citation_key: "Ames (1998); Alternative", reference_html:
+        "<p>Ames. <em>First 狗</em>.</p><p>Publisher. #review %% editorial text</p>" }
+    ];
+    const rtf = exportBibliographyToRtf(references);
+    expect(rtf).toContain("Times New Roman");
+    expect(rtf).toContain("Kaiti TC");
+    expect(rtf).toContain("Ames. {\\i First {\\f1 \\u29399?}}. Publisher.\\par\nZhu. {\\i Second {\\f1 \\u29356?}}.");
+    expect(rtf).not.toMatch(/#review|editorial text|Alternative/);
+    expect(exportBibliographyToRtf(references, { stripTags: false })).toContain("#review %% editorial text");
+  });
   it("exports selected passage fields with original numbering and formatting", () => {
     const entry = { ...sampleEntries[0], body_rich_text: "<p>Main body.</p>" };
     const passage = {
@@ -55,7 +69,27 @@ describe("export helpers", () => {
     expect(rtf).toContain("\\f1\\fnil\\fcharset136 Kaiti TC;");
     expect(rtf).toContain("\\f0\\froman Times New Roman;");
     expect(rtf).toContain("{\\f0\\b \\i Mozi\\i0}\\~{\\f1\\b0 \\u22696?\\u23376?}\\~{\\f0 Body text.}");
-    expect(exportEntriesToCurrentListRtf([entry])).not.toContain("Kaiti TC");
+    const plain = exportEntriesToCurrentListRtf([entry]);
+    expect(plain).not.toContain("Kaiti TC");
+    expect(plain).toContain("{\\f0\\froman Times New Roman;}");
+    expect(plain).toContain("\\deff0");
+  });
+
+  it("uses the same script-based font choices in the body and passage details", () => {
+    const mixed = "<p><em>gǒu 狗</em>，then <strong>犬</strong>.</p>";
+    const entry = { ...sampleEntries[0], body_rich_text: mixed };
+    const rtf = exportEntriesToCurrentListRtf([entry], {
+      kaiHeadwords: true,
+      research: {
+        byEntry: new Map([[entry.id, [{
+          id: "passage", ordinal: 1, quotation_html: "", citation_html: "", translation_html: mixed
+        }]]]),
+        include: { quotation: false, translation: true, citation: false }
+      }
+    });
+    const formatted = "{\\i g\\u466?u {\\f1 \\u29399?}}{\\f1 \\u-244?}then {\\b {\\f1 \\u29356?}}.";
+    expect(rtf).toContain(`{\\f0 ${formatted}}`);
+    expect(rtf).toContain(`\\line [1] ${formatted}`);
   });
 
   it("orders entries by sort key", () => {

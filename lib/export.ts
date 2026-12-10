@@ -5,8 +5,14 @@ import { splitEditorialNote, stripHashtagsFromHtml } from "@/lib/body";
 import { formatHeading, parseHeadingInput, stripHtmlTags } from "@/lib/heading";
 import { containsHan } from "@/lib/pinyin";
 import { splitPassageCitation } from "@/lib/passage-citation.mjs";
-import type { AttachedPassage, PassageExportOptions } from "@/lib/research-types";
+import { sortBibliography } from "@/lib/research-bibliography";
+import type { AttachedPassage, PassageExportOptions, ResearchReference } from "@/lib/research-types";
 import type { GlossaryEntry } from "@/lib/types";
+
+function rtfDocument(content: string, includeKai: boolean): string {
+  const kai = includeKai ? "{\\f1\\fnil\\fcharset136 Kaiti TC;}" : "";
+  return `{\\rtf1\\ansi\\ansicpg1252\\uc1\\deff0{\\fonttbl{\\f0\\froman Times New Roman;}${kai}}\\f0\\fs24\n${content}\n}`;
+}
 
 function domParagraphs(html: string): TextRun[][] {
   const dom = new JSDOM(`<body>${html}</body>`);
@@ -96,7 +102,7 @@ export function exportEntriesToRtf(entries: GlossaryEntry[]): string {
     ];
   });
 
-  return `{\\rtf1\\ansi\n${lines.join("\n")}\n}`;
+  return rtfDocument(lines.join("\n"), false);
 }
 
 export function exportEntriesToCurrentListText(
@@ -129,7 +135,7 @@ export function exportEntriesToCurrentListRtf(
     const sourceBody = options.stripTags
       ? stripHashtagsFromHtml(splitEditorialNote(entry.body_rich_text).body)
       : entry.body_rich_text;
-    const body = htmlToInlineRtf(sourceBody);
+    const body = htmlToInlineRtf(sourceBody, { kaiText: options.kaiHeadwords });
     const bodyRtf = body && options.kaiHeadwords ? `{\\f0 ${body}}` : body;
     const passages = options.research?.byEntry.get(entry.id);
     const details = passages?.length && options.research
@@ -139,10 +145,15 @@ export function exportEntriesToCurrentListRtf(
     return `${heading}${bodyRtf ? `\\~${bodyRtf}` : ""}${details}`.trim();
   });
 
-  const fonts = options.kaiHeadwords || hasPassageDetails
-    ? "{\\fonttbl{\\f0\\froman Times New Roman;}{\\f1\\fnil\\fcharset136 Kaiti TC;}}"
-    : "";
-  return `{\\rtf1\\ansi\\deff0${fonts}\n${lines.join("\\par\\par\n")}\\par\n}`;
+  return rtfDocument(lines.join("\\par\\par\n") + "\\par", Boolean(options.kaiHeadwords || hasPassageDetails));
+}
+
+export function exportBibliographyToRtf(references: ResearchReference[], { stripTags = true } = {}): string {
+  const entries = sortBibliography(references).map(({ reference_html }) => {
+    const html = stripTags ? stripHashtagsFromHtml(splitEditorialNote(reference_html).body) : reference_html;
+    return htmlToInlineRtf(html, { kaiText: true, separateBlocks: true });
+  });
+  return rtfDocument(entries.filter(Boolean).join("\\par\n") + "\\par", true);
 }
 
 function passageDetailsRtf(passages: AttachedPassage[], include: PassageExportOptions, stripTags?: boolean): string {
@@ -158,7 +169,7 @@ function passageDetailsRtf(passages: AttachedPassage[], include: PassageExportOp
         include.citation ? citationHtml : ""
       ].map((html) => stripTags ? stripHashtagsFromHtml(splitEditorialNote(html).body) : html)
         .filter((html) => stripHtmlTags(html).trim())
-        .map((html) => htmlToInlineRtf(html, { passageFonts: true }));
+        .map((html) => htmlToInlineRtf(html, { kaiText: true }));
       return fields.length ? `\\line [${passage.ordinal}] ${fields.join("\\line ")}` : "";
     }).join("");
   } finally {
@@ -175,6 +186,13 @@ function escapeRtf(value: string): string {
       const code = char.charCodeAt(0);
       return code > 127 ? `\\u${code > 32767 ? code - 65536 : code}?` : char;
     })
+    .join("");
+}
+
+function exportTextRtf(text: string, kaiText = false): string {
+  if (!kaiText) return escapeRtf(text);
+  return text.split(/([\p{Script=Han}\u3000-\u303f\uff01-\uff60]+)/u)
+    .map((part, index) => index % 2 ? `{\\f1 ${escapeRtf(part)}}` : escapeRtf(part))
     .join("");
 }
 
@@ -240,7 +258,8 @@ function htmlToInlineRtf(
   options: {
     preserveBold?: boolean;
     preserveItalics?: boolean;
-    passageFonts?: boolean;
+    kaiText?: boolean;
+    separateBlocks?: boolean;
   } = {}
 ): string {
   const dom = new JSDOM(`<body>${html}</body>`);
@@ -257,14 +276,12 @@ function serializeNode(
   options: {
     preserveBold?: boolean;
     preserveItalics?: boolean;
-    passageFonts?: boolean;
+    kaiText?: boolean;
+    separateBlocks?: boolean;
   }
 ): string[] {
   if (node.nodeType === NodeCtor.TEXT_NODE) {
-    const text = node.textContent ?? "";
-    if (!options.passageFonts) return [escapeRtf(text)];
-    return text.split(/([\p{Script=Han}\u3000-\u303f\uff01-\uff60]+)/u)
-      .map((part, index) => index % 2 ? `{\\f1 ${escapeRtf(part)}}` : escapeRtf(part));
+    return [exportTextRtf(node.textContent ?? "", options.kaiText)];
   }
 
   if (node.nodeType !== NodeCtor.ELEMENT_NODE) {
@@ -289,8 +306,8 @@ function serializeNode(
     return [inner];
   }
 
-  if (tag === "p") {
-    return [inner];
+  if (options.separateBlocks && ["p", "div", "li", "br"].includes(tag)) {
+    return [inner + " "];
   }
 
   return [inner];

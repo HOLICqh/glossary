@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AppShell } from "@/components/app-shell";
 import { DeleteRecordButton } from "@/components/delete-record-button";
 import { WorkspaceNavigation } from "@/components/workspace-navigation";
@@ -29,6 +29,8 @@ export function ResearchLibrary({ tab, allowSharedPassageDeletion = false }: {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [tagEditor, setTagEditor] = useState(false);
   const [tagInput, setTagInput] = useState("");
+  const [stripTagsOnExport, setStripTagsOnExport] = useState(true);
+  const exportMenu = useRef<HTMLDetailsElement>(null);
   const load = async () => setData(await researchRequest<ResearchLibraryData>("?library=1"));
   useEffect(() => { void load().catch(() => setMessage("Could not load the research library.")); }, []);
 
@@ -103,6 +105,32 @@ export function ResearchLibrary({ tab, allowSharedPassageDeletion = false }: {
       : save({ type: "delete-unused-reference", reference: item }, "Unused bibliography record deleted."));
   }
   const allSelected = count > 0 && selected.length === count;
+
+  async function exportSelectedBibliography() {
+    if (tab !== "bibliography" || !selected.length) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      const response = await fetch("/api/export-bibliography", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: selected.map(({ id }) => id), stripTags: stripTagsOnExport })
+      });
+      if (!response.ok) throw new Error(await response.text() || "Could not export the bibliography.");
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "bibliography-current-selection.rtf";
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      exportMenu.current?.removeAttribute("open");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not export the bibliography.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const tagCounts = new Map<string, number>();
   for (const item of selected) {
     for (const tag of researchTags(researchTagFields(item))) tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
@@ -177,6 +205,25 @@ export function ResearchLibrary({ tab, allowSharedPassageDeletion = false }: {
                   setMessage(summary);
                   await load().catch(() => setMessage(summary + " Reload to see the changes."));
                 }} />}
+                {tab === "bibliography" && <details className="file-menu" ref={exportMenu}>
+                  <summary className={`list-icon-button${busy || !selected.length ? " list-icon-button-disabled" : ""}`}
+                    aria-label="Export current selection" title="Export current selection" aria-disabled={busy || !selected.length}
+                    onClick={(event) => { if (busy || !selected.length) event.preventDefault(); }}>⤓</summary>
+                  <div className="file-menu-panel export-menu-panel">
+                    <div className="file-menu-header">
+                      <span>Export</span>
+                      <button type="button" className="file-menu-close" aria-label="Close export dialog" title="Close"
+                        onClick={() => exportMenu.current?.removeAttribute("open")}>×</button>
+                    </div>
+                    <button type="button" disabled={busy || !selected.length}
+                      onClick={() => void exportSelectedBibliography()}>Export RTF</button>
+                    <label className="file-menu-option">
+                      <input type="checkbox" checked={stripTagsOnExport} disabled={busy}
+                        onChange={(event) => setStripTagsOnExport(event.target.checked)} />
+                      Remove # and %%
+                    </label>
+                  </div>
+                </details>}
                 <button className="list-icon-button" type="button" aria-label="Delete selected record"
                   title={canDelete ? "Delete selected record" : "Select one deletable record"}
                   disabled={busy || !canDelete} onClick={() => deleteTarget && deleteRecord(deleteTarget)}>🗑</button>
