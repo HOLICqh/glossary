@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { FileMenu } from "@/components/file-menu";
@@ -32,9 +32,9 @@ export function EntryList({
   reverseSearch?: boolean;
 }) {
   const router = useRouter();
-  const searchParams = useSearchParams();
   const exportMenuRef = useRef<HTMLDetailsElement>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [alphabetized, setAlphabetized] = useState<{ href: string; ids: string[] } | null>(null);
   const [showTagManager, setShowTagManager] = useState(false);
   const [tagInput, setTagInput] = useState("");
   const [tagActionMessage, setTagActionMessage] = useState("");
@@ -42,18 +42,41 @@ export function EntryList({
   const [stripTagsOnExport, setStripTagsOnExport] = useState(true);
   const [kaiHeadwords, setKaiHeadwords] = useState(true);
   const [passages, setPassages] = useState<PassageExportOptions>({ quotation: false, translation: false, citation: false });
+  const alphabetizedIds = alphabetized?.href === backHref ? alphabetized.ids : undefined;
+  const visibleEntries = useMemo(() => {
+    if (!alphabetizedIds) return entries;
+    const ids = new Set(alphabetizedIds);
+    const matches = entries.filter(({ id }) => ids.has(id));
+    return matches.length ? matches.sort((a, b) => a.sort_key.localeCompare(b.sort_key)) : entries;
+  }, [entries, alphabetizedIds]);
   const allSelected = useMemo(
-    () => entries.length > 0 && entries.every((entry) => selectedIds.includes(entry.id)),
-    [entries, selectedIds]
+    () => visibleEntries.length > 0 && visibleEntries.every((entry) => selectedIds.includes(entry.id)),
+    [visibleEntries, selectedIds]
   );
   const selectedEntries = useMemo(
-    () => entries.filter((entry) => selectedIds.includes(entry.id)),
-    [entries, selectedIds]
+    () => visibleEntries.filter((entry) => selectedIds.includes(entry.id)),
+    [visibleEntries, selectedIds]
   );
   const selectedTagCounts = useMemo(() => {
     return summarizeTags(selectedEntries.map((entry) => entry.body_rich_text));
   }, [selectedEntries]);
   const normalizedTagInput = normalizeTagValue(tagInput);
+  const savedSelectionKey = `glossary-alphabetized:${backHref}`;
+
+  useLayoutEffect(() => {
+    const saved = window.sessionStorage.getItem(savedSelectionKey);
+    if (!saved) return;
+    window.sessionStorage.removeItem(savedSelectionKey);
+    try {
+      const { ids, checked } = JSON.parse(saved) as { ids: string[]; checked: string[] };
+      if (Array.isArray(ids) && ids.length && Array.isArray(checked)) {
+        setAlphabetized({ href: backHref, ids });
+        setSelectedIds(checked);
+      }
+    } catch {
+      // Ignore stale browser state rather than hiding the results.
+    }
+  }, [backHref, savedSelectionKey]);
 
   useLayoutEffect(() => {
     if (typeof window === "undefined") {
@@ -87,6 +110,9 @@ export function EntryList({
 
     const key = `glossary-scroll:${window.location.pathname}${window.location.search}`;
     window.sessionStorage.setItem(key, String(window.scrollY));
+    if (alphabetizedIds) {
+      window.sessionStorage.setItem(savedSelectionKey, JSON.stringify({ ids: alphabetizedIds, checked: selectedIds }));
+    }
   }
 
   function toggleOne(id: string) {
@@ -96,7 +122,7 @@ export function EntryList({
   }
 
   function toggleAll() {
-    setSelectedIds(allSelected ? [] : entries.map((entry) => entry.id));
+    setSelectedIds(allSelected ? [] : visibleEntries.map((entry) => entry.id));
   }
 
   async function applyTagAction(action: "add" | "remove") {
@@ -223,16 +249,10 @@ export function EntryList({
   }
 
   function alphabetizeSelected() {
-    if (!selectedIds.length) {
-      return;
-    }
-
-    const next = new URLSearchParams(searchParams.toString());
-    next.delete("imported");
-    next.delete("import_status");
-    next.set("selected", selectedIds.join(","));
-    next.set("sort", "alpha");
-    router.push(`/?${next.toString()}`);
+    if (!selectedEntries.length) return;
+    const ids = selectedEntries.map(({ id }) => id);
+    setSelectedIds(ids);
+    setAlphabetized({ href: backHref, ids });
   }
 
   return (
@@ -366,6 +386,12 @@ export function EntryList({
               {researchLibraryAvailable && <WorkspaceNavigation current="Glossary" />}
             </div>
           </div>
+          {alphabetizedIds && (
+            <button type="button" className="back-to-list" onClick={() => {
+              window.sessionStorage.removeItem(savedSelectionKey);
+              setAlphabetized(null);
+            }}>Show all results</button>
+          )}
           {importStatus ? <p className="list-status muted">{importStatus}</p> : null}
           {reverseSearch ? (
             <p className="list-status muted" role="status">
@@ -425,7 +451,7 @@ export function EntryList({
       ) : null}
 
       <div className="entry-preview-list">
-        {entries.map((entry) => (
+        {visibleEntries.map((entry) => (
           (() => {
             const placeholderEntry = containsPlaceholderTag(entry.body_rich_text);
             const previewClassName =
