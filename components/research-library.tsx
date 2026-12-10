@@ -2,18 +2,23 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { BibliographyImport, Field, researchRequest } from "@/components/entry-research";
+import { AppShell } from "@/components/app-shell";
+import { DeleteRecordButton } from "@/components/delete-record-button";
+import { WorkspaceNavigation } from "@/components/workspace-navigation";
+import { BibliographyImport, confirmSharedPassageEdit, Field, researchRequest } from "@/components/entry-research";
 import { stripHtmlTags } from "@/lib/heading";
+import { sanitizePastedHtml } from "@/lib/editor-html";
 import { matchesResearchSearch, researchReadingHtml, researchTagFields, researchTags } from "@/lib/research-tags";
 import { normalizeTagValue } from "@/lib/tag-helpers";
 import { bibliographyUsage, sortBibliography } from "@/lib/research-bibliography";
 import type { ResearchLibraryData, ResearchPassage, ResearchReference } from "@/lib/research-types";
 
-export function ResearchLibrary() {
-  const [tab, setTab] = useState<"passages" | "bibliography">("passages");
+export function ResearchLibrary({ tab }: { tab: "passages" | "bibliography" }) {
+  const workspace = tab === "passages" ? "Passages" : "Bibliography";
   const [data, setData] = useState<ResearchLibraryData | null>(null);
   const [passage, setPassage] = useState<ResearchPassage | null>(null);
   const [reference, setReference] = useState<ResearchReference | null>(null);
+  const [editing, setEditing] = useState(true);
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(20);
   const [busy, setBusy] = useState(false);
@@ -43,27 +48,46 @@ export function ResearchLibrary() {
     }
   }
 
-  function switchTab(next: typeof tab) {
-    setTab(next);
-    setQuery("");
-    setLimit(20);
-    setPassage(null);
-    setReference(null);
-    setMessage("");
-    setSelectedIds(new Set());
-    setTagEditor(false);
-    setTagInput("");
-  }
-
   const visiblePassages = data?.passages.filter((item) => matchesResearchSearch(query, [item.quotation_html, item.translation_html, item.citation_html])) ?? [];
   const visibleReferences = sortBibliography(data?.bibliography.filter((item) => matchesResearchSearch(query, [item.citation_key, item.reference_html])) ?? []);
   const passageLinks = data?.passageLinks.filter(({ passage_id }) => passage_id === passage?.id) ?? [];
   const linkedEntries = reference && data ? bibliographyUsage(data, data.entries, reference.id)
     : new Set(passageLinks.map(({ entry_id }) => entry_id));
   const uses = data?.entries.filter(({ id }) => linkedEntries.has(id)) ?? [];
+  const current = passage ?? reference;
+  const storedRecord = data && current?.id
+    ? data[tab].find(({ id }) => id === current.id)
+    : undefined;
+  const dirty = current && (storedRecord ? JSON.stringify(storedRecord) !== JSON.stringify(current)
+    : [...researchTagFields(current), ...("citation_key" in current ? [current.citation_key] : [])].some((value) => value.trim()));
+  function backToList() {
+    if (dirty && !window.confirm("Discard unsaved changes and return to the list?")) return;
+    setPassage(null);
+    setReference(null);
+    setMessage("");
+  }
+
+  function showRecord(item: ResearchPassage | ResearchReference) {
+    setEditing(!item.id);
+    setMessage("");
+    if ("quotation_html" in item) setPassage(item);
+    else setReference(item);
+  }
   const count = tab === "passages" ? visiblePassages.length : visibleReferences.length;
   const results = tab === "passages" ? visiblePassages : visibleReferences;
   const selected = results.filter(({ id }) => selectedIds.has(id));
+  const deleteTarget = selected.length === 1 ? selected[0] : undefined;
+  const canDelete = deleteTarget && data && ("quotation_html" in deleteTarget
+    ? !data.passageLinks.some(({ passage_id }) => passage_id === deleteTarget.id)
+    : !bibliographyUsage(data, data.entries, deleteTarget.id).size);
+
+  function deleteRecord(item: ResearchPassage | ResearchReference) {
+    const isPassage = "quotation_html" in item;
+    if (!window.confirm(`Permanently delete this unused ${isPassage ? "passage" : "bibliography record"}?`)) return;
+    void (isPassage
+      ? save({ type: "delete-unused-passage", passageId: item.id }, "Unused passage deleted.")
+      : save({ type: "delete-unused-reference", reference: item }, "Unused bibliography record deleted."));
+  }
   const allSelected = count > 0 && selected.length === count;
   const tagCounts = new Map<string, number>();
   for (const item of selected) {
@@ -103,35 +127,47 @@ export function ResearchLibrary() {
       }} />;
   }
 
+  const search = (
+    <div className="search-bar">
+      <input aria-label={`Search ${tab}`} value={query} disabled={busy} placeholder={`Search ${tab}: text, #tag, or -#tag`}
+        onChange={(event) => {
+          setQuery(event.target.value);
+          setLimit(20);
+          setSelectedIds(new Set());
+        }} />
+    </div>
+  );
+
   return (
-    <article className="panel rich-editor research-records">
-      <h1>Research library</h1>
-      <div className="entry-actions" role="group" aria-label="Research library section">
-        <button type="button" disabled={busy} aria-pressed={tab === "passages"} onClick={() => switchTab("passages")}>Passages</button>
-        <button type="button" disabled={busy} aria-pressed={tab === "bibliography"} onClick={() => switchTab("bibliography")}>Bibliography</button>
-      </div>
+    <AppShell editor workspace={workspace} headerControls={search}>
+    <article className="research-library research-records" aria-label={workspace}>
       {data && (
         <>
-          <label>Search {tab}
-            <input value={query} disabled={busy} placeholder="Text, #tag, or -#tag" onChange={(event) => {
-              setQuery(event.target.value);
-              setLimit(20);
-              setSelectedIds(new Set());
-            }} />
-          </label>
           {!passage && !reference && (
-            <div className="entry-actions">
+            <div className="list-toolbar">
               <label className="list-select-option">
                 <input type="checkbox" aria-label="Select all search results" title="Select all search results"
                   checked={allSelected} disabled={busy || !count}
                   onChange={() => setSelectedIds(new Set(allSelected ? [] : results.map(({ id }) => id)))} />
                 {selected.length > 0 && <span className="selection-count">{selected.length} {selected.length === 1 ? "item" : "items"}</span>}
               </label>
-              <button className="list-icon-button" type="button" title="Manage tags" aria-label="Manage tags"
-                aria-pressed={tagEditor} disabled={busy || !selected.length} onClick={() => setTagEditor(!tagEditor)}>#</button>
-              {tab === "passages"
-                ? <button type="button" disabled={busy} onClick={() => setPassage({ id: "", quotation_html: "", translation_html: "", citation_html: "" })}>New passage</button>
-                : <button type="button" disabled={busy} onClick={() => setReference({ id: "", citation_key: "", reference_html: "" })}>New bibliography record</button>}
+              <div className="list-actions">
+                {tab === "passages"
+                  ? <button className="list-icon-button" type="button" title="New passage" aria-label="New passage" disabled={busy}
+                    onClick={() => showRecord({ id: "", quotation_html: "", translation_html: "", citation_html: "" })}>+</button>
+                  : <button className="list-icon-button" type="button" title="New bibliography record" aria-label="New bibliography record" disabled={busy}
+                    onClick={() => showRecord({ id: "", citation_key: "", reference_html: "" })}>+</button>}
+                <button className="list-icon-button" type="button" title="Manage tags" aria-label="Manage tags"
+                  aria-pressed={tagEditor} disabled={busy || !selected.length} onClick={() => setTagEditor(!tagEditor)}>#</button>
+                {tab === "bibliography" && <BibliographyImport onImported={async (summary) => {
+                  setMessage(summary);
+                  await load().catch(() => setMessage(summary + " Reload to see the changes."));
+                }} />}
+                <button className="list-icon-button" type="button" aria-label="Delete selected record"
+                  title={canDelete ? "Delete selected record" : "Select one unused record to delete"}
+                  disabled={busy || !canDelete} onClick={() => deleteTarget && deleteRecord(deleteTarget)}>🗑</button>
+                <WorkspaceNavigation current={workspace} />
+              </div>
             </div>
           )}
           {tagEditor && !!selected.length && !passage && !reference && (
@@ -149,35 +185,52 @@ export function ResearchLibrary() {
               </div>
             </fieldset>
           )}
-          {tab === "bibliography" && <BibliographyImport onImported={async () => { setReference(null); await load(); }} />}
-          {!passage && !reference && (tab === "passages" ? (
-            <ul className="research-picker-results research-library-results">{visiblePassages.slice(0, limit).map((item) => <li key={item.id}>
-              {selectionCheckbox(item.id)}
-              <button type="button" disabled={busy} onClick={() => setPassage(item)}>
-                <span>{stripHtmlTags(researchReadingHtml(item.quotation_html)) || "Untitled passage"}</span>
-              </button>
-            </li>)}</ul>
-          ) : (
-            <ul className="research-picker-results research-library-results">{visibleReferences.slice(0, limit).map((item) => <li key={item.id}>
-              {selectionCheckbox(item.id)}
-              <button type="button" disabled={busy} onClick={() => setReference(item)}>
-                <span>{item.citation_key ? item.citation_key + ": " : ""}{stripHtmlTags(researchReadingHtml(item.reference_html)) || "Untitled reference"}</span>
-              </button>
-            </li>)}</ul>
-          ))}
+          {message && <p className="list-status muted" role="status">{message}</p>}
+          {!passage && !reference && (
+            <ul className="entry-preview-list research-library-results">
+              {results.slice(0, limit).map((item) => (
+                <li className="entry-preview-row" key={item.id}>
+                  <div className="entry-select">{selectionCheckbox(item.id)}</div>
+                  <button className="panel entry-preview-card research-result-card" type="button" disabled={busy}
+                    onClick={() => showRecord(item)}>
+                    {"quotation_html" in item ? (
+                      <span className="entry-preview-body">{stripHtmlTags(researchReadingHtml(item.quotation_html)) || "Untitled passage"}</span>
+                    ) : (
+                      <span className="entry-preview-body">{item.citation_key && <strong>{item.citation_key}: </strong>}
+                        {stripHtmlTags(researchReadingHtml(item.reference_html)) || "Untitled reference"}</span>
+                    )}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
           {!passage && !reference && count === 0 && <p>No matching records.</p>}
           {!passage && !reference && count > limit && <button type="button" onClick={() => setLimit(limit + 20)}>Show more</button>}
-          {(passage || reference) && (
-            <fieldset className="rich-editor" disabled={busy} key={passage?.id ?? reference?.id}>
-              <legend>{passage ? passage.id ? "Edit shared passage" : "New passage"
-                : reference?.id ? "Edit bibliography record" : "New bibliography record"}</legend>
-              <p className="muted">Add #tags to the text to make this record searchable by tag. Tags are hidden outside the edit fields.</p>
+          {current && (
+            <section className="panel entry-workspace" aria-label={passage ? "Shared passage" : "Bibliography record"}>
+              <div className="workspace-bar">
+                <button type="button" className="back-to-list" disabled={busy} onClick={backToList}>Back to list</button>
+                <div className="workspace-controls">
+                  <div className="mode-toggle" role="group" aria-label="Entry mode">
+                    <button type="button" className={editing ? "toggle-button" : "toggle-button active"}
+                      aria-pressed={!editing} disabled={busy} onClick={() => setEditing(false)}>View</button>
+                    <button type="button" className={editing ? "toggle-button active" : "toggle-button"}
+                      aria-pressed={editing} disabled={busy} onClick={() => setEditing(true)}>Edit</button>
+                  </div>
+                  {editing && storedRecord && <DeleteRecordButton label={passage ? "Delete passage" : "Delete bibliography record"}
+                    disabled={busy || linkedEntries.size > 0} onClick={() => deleteRecord(storedRecord)} />}
+                </div>
+              </div>
+              {!current.id && <h1>{passage ? "New passage" : "New bibliography record"}</h1>}
+              {!editing && dirty && <small className="muted">Unsaved preview</small>}
               {linkedEntries.size ? (
                 <div>Used by:
                   <ul>{uses.map(({ id, heading }) => <li key={id}><Link href={`/entries/${id}`}>{heading}</Link></li>)}</ul>
                   {linkedEntries.size > uses.length && <p>Some linked entries are unavailable in this preview.</p>}
                 </div>
               ) : (passage?.id || reference?.id) ? <p>No linked entries found.</p> : null}
+              {editing ? <fieldset className="rich-editor research-detail-fields" disabled={busy} key={current.id}>
+              <p className="muted">Add #tags to make this record searchable. Tags are hidden in View mode.</p>
               {passage && (
                 <>
                   {([["Quotation", "quotation_html"], ["Translation", "translation_html"], ["Passage citation", "citation_html"]] as const)
@@ -185,13 +238,10 @@ export function ResearchLibrary() {
                       onChange={(html) => setPassage((current) => current && { ...current, [field]: html })} />)}
                   <div className="entry-actions">
                     <button type="button" disabled={!stripHtmlTags(passage.quotation_html)}
-                      onClick={() => void save({ type: "library-passage", passage }, "Shared passage saved.")}>Save passage</button>
-                    {passage.id && <button type="button" disabled={passageLinks.length > 0} onClick={() => {
-                      if (window.confirm("Permanently delete this unused passage from the database?")) {
-                        void save({ type: "delete-unused-passage", passageId: passage.id }, "Unused passage deleted.");
-                      }
-                    }}>Delete permanently</button>}
-                    <button type="button" onClick={() => setPassage(null)}>Cancel</button>
+                      onClick={() => {
+                        if (passage.id && !confirmSharedPassageEdit()) return;
+                        void save({ type: "library-passage", passage }, "Shared passage saved.");
+                      }}>Save passage</button>
                   </div>
                 </>
               )}
@@ -205,21 +255,27 @@ export function ResearchLibrary() {
                   <div className="entry-actions">
                     <button type="button" disabled={!stripHtmlTags(reference.reference_html)}
                       onClick={() => void save({ type: "reference", reference }, "Bibliography record saved.")}>Save bibliography record</button>
-                    {reference.id && <button type="button" disabled={linkedEntries.size > 0} onClick={() => {
-                      if (window.confirm("Permanently delete this unused bibliography record?")) {
-                        const stored = data.bibliography.find(({ id }) => id === reference.id);
-                        if (stored) void save({ type: "delete-unused-reference", reference: stored }, "Unused bibliography record deleted.");
-                      }
-                    }}>Delete permanently</button>}
-                    <button type="button" onClick={() => setReference(null)}>Cancel</button>
                   </div>
                 </>
               )}
-            </fieldset>
+              </fieldset> : (
+                <div className="rich-editor">
+                  {reference?.citation_key && <h2>{reference.citation_key}</h2>}
+                  {researchTagFields(current).map((html, index) => {
+                    const visible = researchReadingHtml(html);
+                    if (!stripHtmlTags(visible)) return null;
+                    return <div key={index} className={passage && index === 0 ? "research-quotation" : undefined}
+                      lang={passage && index === 0 ? "zh-Hant" : undefined}
+                      dangerouslySetInnerHTML={{ __html: sanitizePastedHtml(visible) }} />;
+                  })}
+                </div>
+              )}
+            </section>
           )}
         </>
       )}
-      <p role="status">{message}</p>
+      {!data && <p className="list-status muted" role="status">{message || "Loading research library..."}</p>}
     </article>
+    </AppShell>
   );
 }

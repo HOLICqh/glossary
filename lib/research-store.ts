@@ -65,6 +65,7 @@ async function pilot<T>(path: string, method = "GET", body?: unknown): Promise<T
     headers: { Origin: "http://localhost:3000", "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body)
   });
+  if (response.status === 409 && (path === "/passage" || path === "/attach")) throw new Error("Passage number already in use.");
   if (!response.ok) throw new Error("Local pilot request failed.");
   return response.json() as Promise<T>;
 }
@@ -262,9 +263,9 @@ export async function saveLibraryPassage(passage: ResearchPassage): Promise<void
   }
 }
 
-export async function saveResearchPassage(id: string, passage: ResearchPassage): Promise<void> {
+export async function saveResearchPassage(id: string, passage: ResearchPassage, ordinal?: number): Promise<void> {
   if (localPilot()) {
-    await pilot("/passage", passage.id ? "PATCH" : "POST", { ...passage, entryId: id });
+    await pilot("/passage", passage.id ? "PATCH" : "POST", { ...passage, entryId: id, ordinal });
     return;
   }
   const db = getSupabaseAdmin();
@@ -277,9 +278,9 @@ export async function saveResearchPassage(id: string, passage: ResearchPassage):
   }
 }
 
-export async function attachResearchPassage(entryId: string, passageId: string): Promise<void> {
+export async function attachResearchPassage(entryId: string, passageId: string, ordinal?: number): Promise<void> {
   if (localPilot()) {
-    await pilot("/attach", "POST", { entryId, passageId });
+    await pilot("/attach", "POST", { entryId, passageId, ordinal });
     return;
   }
   const { error } = await getSupabaseAdmin().rpc("attach_glossary_attestation", {
@@ -296,6 +297,14 @@ export async function detachResearchPassage(entryId: string, passageId: string, 
   const { error } = await getSupabaseAdmin().from("glossary_entry_passages").delete()
     .eq("entry_id", entryId).eq("ordinal", ordinal).eq("passage_id", passageId);
   if (error) throw new Error(error.message);
+}
+
+export function renumberPilotPassages(entryId: string, expected: { id: string; ordinal: number }[]) {
+  return fetch(pilotOrigin() + "/renumber-passages", {
+    method: "POST",
+    headers: { Origin: "http://localhost:3000", "Content-Type": "application/json" },
+    body: JSON.stringify({ entryId, expected })
+  });
 }
 
 export async function saveResearchReference(reference: ResearchReference): Promise<void> {
@@ -316,5 +325,15 @@ export async function linkResearchReference(entryId: string, referenceId: string
   const { error } = await getSupabaseAdmin().from("glossary_entry_references").upsert(
     { entry_id: entryId, reference_id: referenceId }, { ignoreDuplicates: true }
   );
+  if (error) throw new Error(error.message);
+}
+
+export async function unlinkResearchReference(entryId: string, referenceId: string): Promise<void> {
+  if (localPilot()) {
+    await pilot("/reference-unlink", "POST", { entryId, referenceId });
+    return;
+  }
+  const { error } = await getSupabaseAdmin().from("glossary_entry_references").delete()
+    .eq("entry_id", entryId).eq("reference_id", referenceId);
   if (error) throw new Error(error.message);
 }

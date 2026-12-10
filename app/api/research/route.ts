@@ -8,18 +8,21 @@ import { bibliographyUsage } from "@/lib/research-bibliography";
 import {
   attachResearchPassage, detachResearchPassage, getEntryResearch, getPassageCatalogue, linkResearchReference,
   deleteUnusedPassage, deleteUnusedReference, getResearchCitationBodies, getResearchLibrary, importResearchBibliography, localPilot,
-  registerPilotResearchEntry, researchEnabled, saveLibraryPassage, saveResearchPassage, saveResearchReference, updateResearchTags
+  registerPilotResearchEntry, renumberPilotPassages, researchEnabled, saveLibraryPassage, saveResearchPassage, saveResearchReference, unlinkResearchReference, updateResearchTags
 } from "@/lib/research-store";
 
 const id = z.string().uuid();
 const optionalId = z.union([id, z.literal("")]);
 const html = z.string().max(100_000);
+const passageNumber = z.number().int().min(1).max(2147483647).optional();
 const action = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("passage"), entryId: id, passage: z.object({
+  z.object({ type: z.literal("passage"), entryId: id, ordinal: passageNumber, passage: z.object({
     id: optionalId, quotation_html: html.min(1), translation_html: html, citation_html: html
   }) }),
-  z.object({ type: z.literal("attach"), entryId: id, passageId: id }),
+  z.object({ type: z.literal("attach"), entryId: id, passageId: id, ordinal: passageNumber }),
   z.object({ type: z.literal("detach"), entryId: id, passageId: id, ordinal: z.number().int().min(1).max(2147483647) }),
+  z.object({ type: z.literal("renumber-passages"), entryId: id,
+    expected: z.array(z.object({ id, ordinal: z.number().int().positive() })).min(1) }),
   z.object({ type: z.literal("library-passage"), passage: z.object({
     id: optionalId, quotation_html: html.min(1), translation_html: html, citation_html: html
   }) }),
@@ -36,6 +39,7 @@ const action = z.discriminatedUnion("type", [
     id: optionalId, citation_key: z.string().max(300), reference_html: html.min(1)
   }) }),
   z.object({ type: z.literal("reference-link"), entryId: id, referenceId: id }),
+  z.object({ type: z.literal("reference-unlink"), entryId: id, referenceId: id }),
   z.object({
     type: z.literal("bibliography-import"), source: html.min(1), token: z.string().length(64).optional(),
     keyOverrides: z.record(z.string().regex(/^[1-9]\d*$/), z.string().max(300)).optional()
@@ -80,6 +84,8 @@ export async function POST(request: Request) {
   const input = action.safeParse(await request.json().catch(() => null));
   if (!input.success) return new Response(null, { status: 400 });
   const data = input.data;
+  if ((data.type === "attach" || data.type === "passage") && data.ordinal !== undefined &&
+      (!localPilot() || (data.type === "passage" && data.passage.id))) return new Response(null, { status: 400 });
   if ((data.type === "attach" || data.type === "reference-link" || (data.type === "passage" && !data.passage.id)) && localPilot()) {
     const entry = await getRepository().getById(data.entryId);
     if (!entry) return new Response(null, { status: 404 });
@@ -114,10 +120,24 @@ export async function POST(request: Request) {
       return Response.json({ error: "Could not import bibliography. No batch was confirmed." }, { status: 503 });
     }
   }
-  if (data.type === "passage") await saveResearchPassage(data.entryId, data.passage);
-  if (data.type === "attach") await attachResearchPassage(data.entryId, data.passageId);
+  if (data.type === "passage" || data.type === "attach") {
+    try {
+      if (data.type === "passage") await saveResearchPassage(data.entryId, data.passage, data.ordinal);
+      else await attachResearchPassage(data.entryId, data.passageId, data.ordinal);
+    } catch (error) {
+      if (error instanceof Error && error.message === "Passage number already in use.") {
+        return Response.json({ error: "That passage number is already in use. Reload the entry and choose again." }, { status: 409 });
+      }
+      throw error;
+    }
+  }
   if (data.type === "detach") await detachResearchPassage(data.entryId, data.passageId, data.ordinal);
+  if (data.type === "renumber-passages") {
+    if (!localPilot()) return new Response(null, { status: 404 });
+    return renumberPilotPassages(data.entryId, data.expected);
+  }
   if (data.type === "reference") await saveResearchReference(data.reference);
   if (data.type === "reference-link") await linkResearchReference(data.entryId, data.referenceId);
+  if (data.type === "reference-unlink") await unlinkResearchReference(data.entryId, data.referenceId);
   return Response.json({ ok: true });
 }

@@ -1,10 +1,12 @@
 "use client";
 
 import Link from "next/link";
+import { DeleteRecordButton } from "@/components/delete-record-button";
 import { EntryResearchPanel } from "@/components/entry-research";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { containsPlaceholderTag, renderViewBodyHtml, splitEditorialNote } from "@/lib/body";
+import { citationDomRanges, updateCitationReview, type CitationReview } from "@/lib/citation-review";
 import { formatHeading, headingItalicRuns, normalizeHeadingKey, renderHeadingHtml, stripHtmlTags } from "@/lib/heading";
 import { normalizeCompactSearchText, normalizeSearchText, tokens } from "@/lib/pinyin";
 import type { GlossaryEntry, HeadingOption } from "@/lib/types";
@@ -20,6 +22,7 @@ export function EntryWorkspace({
   initiallyEditing = false,
   backHref = "/",
   showResearch = false,
+  previewPassageRenumbering = false,
   bodyProjection
 }: {
   entry: GlossaryEntry;
@@ -28,10 +31,12 @@ export function EntryWorkspace({
   initiallyEditing?: boolean;
   backHref?: string;
   showResearch?: boolean;
+  previewPassageRenumbering?: boolean;
   bodyProjection?: { body: string; legacy: string };
 }) {
   const headingEditorRef = useRef<NativeRichEditorHandle>(null);
   const bodyEditorRef = useRef<NativeRichEditorHandle>(null);
+  const [citationReview, setCitationReview] = useState<CitationReview | null>(null);
   const linkEditorRef = useRef<(() => NativeRichEditorHandle | null) | null>(null);
   const linkPickerRef = useRef<HTMLDivElement>(null);
   const saveTimerRef = useRef<number | null>(null);
@@ -165,6 +170,15 @@ export function EntryWorkspace({
       void persist();
     }, 800);
   }, [canEdit, isEditing, persist]);
+
+  const citationReviewKey = "glossary-citation-review";
+  const canHighlightCitations = typeof Highlight !== "undefined" && typeof CSS !== "undefined" && Boolean(CSS.highlights);
+  useEffect(() => {
+    const editor = bodyEditorRef.current?.getElement();
+    if (!isEditing || !editor || !citationReview?.ranges.length || !canHighlightCitations) return;
+    CSS.highlights.set(citationReviewKey, new Highlight(...citationDomRanges(editor, citationReview.ranges)));
+    return () => { CSS.highlights.delete(citationReviewKey); };
+  }, [isEditing, citationReview, canHighlightCitations]);
 
   function openLinkPicker(getEditor = () => bodyEditorRef.current) {
     const text = getEditor()?.captureSelectionText() ?? "";
@@ -312,6 +326,14 @@ export function EntryWorkspace({
           <span className="muted">
             {saveState === "saving" ? "Saving..." : saveState === "saved" ? "Saved" : error || ""}
           </span>
+          {canEdit && isEditing && (
+            <DeleteRecordButton label="Delete entry" onClick={async () => {
+              if (!window.confirm("Delete this entry?")) return;
+              const response = await fetch(`/api/entries/${entry.id}`, { method: "DELETE" });
+              if (response.ok) window.location.href = "/";
+              else setError("Could not delete entry.");
+            }} />
+          )}
         </div>
       </div>
 
@@ -357,8 +379,18 @@ export function EntryWorkspace({
             className="body-editor editor-surface"
             initialHtml={savedBodyHtmlRef.current}
             placeholder="Body"
-            onDirty={schedulePersist}
+            onDirty={() => {
+              const text = bodyEditorRef.current?.getElement()?.textContent ?? "";
+              setCitationReview((current) => current?.ranges.length ? { ...updateCitationReview(current, text) } : current);
+              schedulePersist();
+            }}
           />
+          {Boolean(citationReview?.ranges.length) && (
+            <p className="muted" role="status">
+              {canHighlightCitations ? "Grey labels may need updating. Edit a label to clear its highlight." :
+                "Some passage labels may need updating. This browser cannot highlight them."}
+            </p>
+          )}
           {showLinkPicker ? (
             <div className="link-picker" ref={linkPickerRef}>
               <div className="link-picker-header">
@@ -386,28 +418,19 @@ export function EntryWorkspace({
               </ul>
             </div>
           ) : null}
-          {showResearch && <EntryResearchPanel entryId={entry.id} body={savedBodyHtml} />}
-          <div className="entry-footer">
-            <button
-              type="button"
-              className="delete-button"
-              aria-label="Delete entry"
-              onClick={async () => {
-                const confirmed = window.confirm("Delete this entry?");
-                if (!confirmed) {
-                  return;
-                }
-                const response = await fetch(`/api/entries/${entry.id}`, { method: "DELETE" });
-                if (response.ok) {
-                  window.location.href = "/";
-                } else {
-                  setError("Could not delete entry.");
-                }
-              }}
-            >
-              🗑
-            </button>
-          </div>
+          {showResearch && <EntryResearchPanel entryId={entry.id} body={savedBodyHtml}
+            previewPassageRenumbering={previewPassageRenumbering}
+            readDraftBodyText={() => bodyEditorRef.current?.getElement()?.textContent ?? ""}
+            onCitationReview={(review) => {
+              const text = bodyEditorRef.current?.getElement()?.textContent ?? "";
+              setCitationReview((current) => {
+                const next = updateCitationReview(review, text);
+                if (!current) return next;
+                const existing = updateCitationReview(current, text).ranges;
+                return { text, ranges: [...existing, ...next.ranges.filter(({ start, end }) =>
+                  !existing.some((range) => range.start === start && range.end === end))] };
+              });
+            }} />}
         </>
       ) : (
         <>

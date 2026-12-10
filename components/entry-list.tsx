@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { FileMenu } from "@/components/file-menu";
+import { WorkspaceNavigation } from "@/components/workspace-navigation";
 import { containsPlaceholderTag, renderViewBodyHtml } from "@/lib/body";
 import { formatHeading, renderHeadingHtml } from "@/lib/heading";
 import { normalizeTagValue, summarizeTags } from "@/lib/tag-helpers";
@@ -258,14 +259,6 @@ export function EntryList({
                 +
               </Link>
               <FileMenu editor={editor} />
-              {researchLibraryAvailable && (
-                <Link className="list-icon-link" href="/research-library" aria-label="Research library" title="Research library">
-                  <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none"
-                    stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M12 6c-2.5-2-5.5-2.5-9-2v14c3.5-.5 6.5 0 9 2 2.5-2 5.5-2.5 9-2V4c-3.5-.5-6.5 0-9 2Zm0 0v14" />
-                  </svg>
-                </Link>
-              )}
               <button
                 type="button"
                 className="list-icon-button"
@@ -370,6 +363,7 @@ export function EntryList({
               >
                 🗑
               </button>
+              {researchLibraryAvailable && <WorkspaceNavigation current="Glossary" />}
             </div>
           </div>
           {importStatus ? <p className="list-status muted">{importStatus}</p> : null}

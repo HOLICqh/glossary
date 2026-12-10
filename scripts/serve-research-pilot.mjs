@@ -189,25 +189,25 @@ const server = createServer(async (request, response) => {
       return send(response, result.affectedRows ? 200 : 404, { ok: !!result.affectedRows });
     }
     if (request.method === "POST" && url.pathname === "/passage") {
-      const { entryId, quotation_html, translation_html, citation_html } = await readJson(request);
+      const { entryId, quotation_html, translation_html, citation_html, ordinal } = await readJson(request);
       await db.query(`
         with passage as (
           insert into glossary_passages (quotation_html, translation_html, citation_html)
           values ($2, $3, $4) returning id
         ), position as (
-          select coalesce(max(ordinal), 0) + 1 as ordinal from glossary_entry_passages where entry_id = $1
+          select coalesce($5::int, max(ordinal) + 1, 1) as ordinal from glossary_entry_passages where entry_id = $1
         )
         insert into glossary_entry_passages select $1, position.ordinal, passage.id from position, passage
-      `, [entryId, quotation_html, translation_html, citation_html]);
+      `, [entryId, quotation_html, translation_html, citation_html, ordinal ?? null]);
       return send(response, 200, { ok: true });
     }
     if (request.method === "POST" && url.pathname === "/attach") {
-      const { entryId, passageId } = await readJson(request);
+      const { entryId, passageId, ordinal } = await readJson(request);
       await db.query(`
         insert into glossary_entry_passages (entry_id, ordinal, passage_id)
-        select $1::uuid, coalesce(max(ordinal), 0) + 1, $2::uuid
+        select $1::uuid, coalesce($3::int, max(ordinal) + 1, 1), $2::uuid
         from glossary_entry_passages where entry_id = $1
-        having not coalesce(bool_or(passage_id = $2), false)`, [entryId, passageId]);
+        having not coalesce(bool_or(passage_id = $2), false)`, [entryId, passageId, ordinal ?? null]);
       return send(response, 200, { ok: true });
     }
     if (request.method === "POST" && url.pathname === "/detach") {
@@ -215,6 +215,24 @@ const server = createServer(async (request, response) => {
       await db.query("delete from glossary_entry_passages where entry_id = $1 and passage_id = $2 and ordinal = $3",
         [entryId, passageId, ordinal]);
       return send(response, 200, { ok: true });
+    }
+    if (request.method === "POST" && url.pathname === "/renumber-passages") {
+      const { entryId, expected } = await readJson(request);
+      const updated = await db.transaction(async (tx) => {
+        const { rows } = await tx.query(
+          "select passage_id as id, ordinal from glossary_entry_passages where entry_id = $1 order by ordinal", [entryId]);
+        if (rows.length !== expected.length ||
+            rows.some((row, index) => row.id !== expected[index].id || row.ordinal !== expected[index].ordinal)) return false;
+        for (const [index, row] of rows.entries()) {
+          if (row.ordinal !== index + 1) {
+            await tx.query("update glossary_entry_passages set ordinal = $3 where entry_id = $1 and ordinal = $2",
+              [entryId, row.ordinal, index + 1]);
+          }
+        }
+        return true;
+      });
+      return updated ? send(response, 200, { ok: true })
+        : send(response, 409, { error: "Passages changed. Reload the entry to review the latest numbering." });
     }
     if (request.method === "POST" && url.pathname === "/bibliography") {
       const { id, citation_key, reference_html } = await readJson(request);
@@ -230,12 +248,20 @@ const server = createServer(async (request, response) => {
       await db.query("insert into glossary_entry_references values ($1, $2) on conflict do nothing", [entryId, referenceId]);
       return send(response, 200, { ok: true });
     }
+    if (request.method === "POST" && url.pathname === "/reference-unlink") {
+      const { entryId, referenceId } = await readJson(request);
+      await db.query("delete from glossary_entry_references where entry_id = $1 and reference_id = $2", [entryId, referenceId]);
+      return send(response, 200, { ok: true });
+    }
     send(response, 404, { error: "Unknown pilot endpoint." });
   } catch (error) {
+    if (error.code === "23505" && request.method === "POST" && ["/attach", "/passage"].includes(url.pathname)) {
+      return send(response, 409, { error: "That passage number is already in use." });
+    }
     console.error(error);
     send(response, 400, { error: "The pilot database could not complete that request." });
   }
-}).listen(Number(process.env.GLOSSARY_RESEARCH_PILOT_PORT) || 3147, "127.0.0.1", () => {
+}).listen(Number(process.env.GLOSSARY_RESEARCH_PILOT_PORT ?? 3147), "127.0.0.1", () => {
   console.log("Disposable glossary pilot ready on 127.0.0.1:" + server.address().port);
 });
 
