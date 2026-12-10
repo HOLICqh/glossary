@@ -13,7 +13,10 @@ import { normalizeTagValue } from "@/lib/tag-helpers";
 import { bibliographyUsage, sortBibliography } from "@/lib/research-bibliography";
 import type { ResearchLibraryData, ResearchPassage, ResearchReference } from "@/lib/research-types";
 
-export function ResearchLibrary({ tab }: { tab: "passages" | "bibliography" }) {
+export function ResearchLibrary({ tab, allowSharedPassageDeletion = false }: {
+  tab: "passages" | "bibliography";
+  allowSharedPassageDeletion?: boolean;
+}) {
   const workspace = tab === "passages" ? "Passages" : "Bibliography";
   const [data, setData] = useState<ResearchLibraryData | null>(null);
   const [passage, setPassage] = useState<ResearchPassage | null>(null);
@@ -40,7 +43,8 @@ export function ResearchLibrary({ tab }: { tab: "passages" | "bibliography" }) {
       setMessage(success);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Could not update the research library.");
-      if ("type" in action && (action.type === "delete-unused-passage" || action.type === "delete-unused-reference")) {
+      if ("type" in action && (action.type === "delete-shared-passage" ||
+          action.type === "delete-unused-passage" || action.type === "delete-unused-reference")) {
         await load().catch(() => {});
       }
     } finally {
@@ -78,11 +82,21 @@ export function ResearchLibrary({ tab }: { tab: "passages" | "bibliography" }) {
   const selected = results.filter(({ id }) => selectedIds.has(id));
   const deleteTarget = selected.length === 1 ? selected[0] : undefined;
   const canDelete = deleteTarget && data && ("quotation_html" in deleteTarget
-    ? !data.passageLinks.some(({ passage_id }) => passage_id === deleteTarget.id)
+    ? allowSharedPassageDeletion || !data.passageLinks.some(({ passage_id }) => passage_id === deleteTarget.id)
     : !bibliographyUsage(data, data.entries, deleteTarget.id).size);
 
   function deleteRecord(item: ResearchPassage | ResearchReference) {
     const isPassage = "quotation_html" in item;
+    if (isPassage && allowSharedPassageDeletion && data) {
+      const expectedLinks = data.passageLinks.filter(({ passage_id }) => passage_id === item.id).map(({ entry_id }) => entry_id);
+      const count = new Set(expectedLinks).size;
+      if (count > 0) {
+        const entries = count === 1 ? "1 glossary entry" : `${count} glossary entries`;
+        if (!window.confirm(`Permanently delete this shared passage and unlink it from ${entries}? Numbered references in those entries will not change and may need review. This cannot be undone.`)) return;
+        void save({ type: "delete-shared-passage", passage: item, expectedLinks }, `Passage deleted and unlinked from ${entries}.`);
+        return;
+      }
+    }
     if (!window.confirm(`Permanently delete this unused ${isPassage ? "passage" : "bibliography record"}?`)) return;
     void (isPassage
       ? save({ type: "delete-unused-passage", passageId: item.id }, "Unused passage deleted.")
@@ -164,7 +178,7 @@ export function ResearchLibrary({ tab }: { tab: "passages" | "bibliography" }) {
                   await load().catch(() => setMessage(summary + " Reload to see the changes."));
                 }} />}
                 <button className="list-icon-button" type="button" aria-label="Delete selected record"
-                  title={canDelete ? "Delete selected record" : "Select one unused record to delete"}
+                  title={canDelete ? "Delete selected record" : "Select one deletable record"}
                   disabled={busy || !canDelete} onClick={() => deleteTarget && deleteRecord(deleteTarget)}>🗑</button>
                 <WorkspaceNavigation current={workspace} />
               </div>
@@ -217,8 +231,9 @@ export function ResearchLibrary({ tab }: { tab: "passages" | "bibliography" }) {
                     <button type="button" className={editing ? "toggle-button active" : "toggle-button"}
                       aria-pressed={editing} disabled={busy} onClick={() => setEditing(true)}>Edit</button>
                   </div>
-                  {editing && storedRecord && <DeleteRecordButton label={passage ? "Delete passage" : "Delete bibliography record"}
-                    disabled={busy || linkedEntries.size > 0} onClick={() => deleteRecord(storedRecord)} />}
+                  {editing && storedRecord && (linkedEntries.size === 0 || (passage && allowSharedPassageDeletion)) &&
+                    <DeleteRecordButton label={passage ? "Delete passage" : "Delete bibliography record"}
+                      disabled={busy} onClick={() => deleteRecord(storedRecord)} />}
                 </div>
               </div>
               {!current.id && <h1>{passage ? "New passage" : "New bibliography record"}</h1>}
@@ -227,6 +242,8 @@ export function ResearchLibrary({ tab }: { tab: "passages" | "bibliography" }) {
                 <div>Used by:
                   <ul>{uses.map(({ id, heading }) => <li key={id}><Link href={`/entries/${id}`}>{heading}</Link></li>)}</ul>
                   {linkedEntries.size > uses.length && <p>Some linked entries are unavailable in this preview.</p>}
+                  {passage && editing && !allowSharedPassageDeletion &&
+                    <p className="muted">To delete this shared passage, unlink it from every entry listed above first.</p>}
                 </div>
               ) : (passage?.id || reference?.id) ? <p>No linked entries found.</p> : null}
               {editing ? <fieldset className="rich-editor research-detail-fields" disabled={busy} key={current.id}>
@@ -235,6 +252,7 @@ export function ResearchLibrary({ tab }: { tab: "passages" | "bibliography" }) {
                 <>
                   {([["Quotation", "quotation_html"], ["Translation", "translation_html"], ["Passage citation", "citation_html"]] as const)
                     .map(([label, field]) => <Field key={field} label={label} html={passage[field]}
+                      hotlinks={field === "translation_html"} pinyin={field !== "quotation_html"}
                       onChange={(html) => setPassage((current) => current && { ...current, [field]: html })} />)}
                   <div className="entry-actions">
                     <button type="button" disabled={!stripHtmlTags(passage.quotation_html)}
@@ -259,14 +277,14 @@ export function ResearchLibrary({ tab }: { tab: "passages" | "bibliography" }) {
                 </>
               )}
               </fieldset> : (
-                <div className="rich-editor">
+                <div className="rich-editor research-reading">
                   {reference?.citation_key && <h2>{reference.citation_key}</h2>}
                   {researchTagFields(current).map((html, index) => {
                     const visible = researchReadingHtml(html);
                     if (!stripHtmlTags(visible)) return null;
                     return <div key={index} className={passage && index === 0 ? "research-quotation" : undefined}
                       lang={passage && index === 0 ? "zh-Hant" : undefined}
-                      dangerouslySetInnerHTML={{ __html: sanitizePastedHtml(visible) }} />;
+                      dangerouslySetInnerHTML={{ __html: sanitizePastedHtml(visible, false, Boolean(passage && index === 1)) }} />;
                   })}
                 </div>
               )}

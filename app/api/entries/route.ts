@@ -1,7 +1,22 @@
 import { getUserRole } from "@/lib/auth";
 import { parseHeadingInput, stripHtmlTags } from "@/lib/heading";
+import { scoreHeading } from "@/lib/heading-search";
+import { normalizeSearchText } from "@/lib/pinyin";
 import { EntryRevisionConflict, getRepository } from "@/lib/repository";
 import type { EntryInput } from "@/lib/types";
+
+export async function GET(request: Request) {
+  if ((await getUserRole()) !== "editor") return new Response(null, { status: 403 });
+  const selection = new URL(request.url).searchParams.get("heading")?.trim() ?? "";
+  if (!selection || selection.length > 500) return new Response(null, { status: 400 });
+  const query = normalizeSearchText(selection);
+  const options = (await getRepository().listHeadingOptions())
+    .map((option) => ({ ...option, score: scoreHeading(option.heading, query) }))
+    .filter(({ score }) => score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 8);
+  return Response.json(options, { headers: { "Cache-Control": "private, no-store" } });
+}
 
 export async function POST(request: Request) {
   if ((await getUserRole()) !== "editor") {

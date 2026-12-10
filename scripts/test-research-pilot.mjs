@@ -36,7 +36,8 @@ try {
     await db.exec("grant usage on schema public to anon, authenticated, service_role");
     const functions = [
       "attach_glossary_attestation(uuid,uuid,integer)", "create_glossary_attestation(uuid,text,text,text,integer)",
-      "detach_glossary_attestation(uuid,uuid,integer)", "renumber_glossary_attestations(uuid,jsonb)"
+      "detach_glossary_attestation(uuid,uuid,integer)", "renumber_glossary_attestations(uuid,jsonb)",
+      "delete_shared_glossary_passage(jsonb,uuid[])"
     ];
     for (const name of functions) {
       const { rows: [permissions] } = await db.query(`select
@@ -71,8 +72,24 @@ try {
     const gaps = await readSql();
     assert.equal(await renumberSql(gaps), true);
     assert.deepEqual(await readSql(), gaps.map(({ id }, index) => ({ id, ordinal: index + 1 })));
+    const { rows: [target] } = await db.query("select * from public.glossary_passages where id = $1", [gaps[0].id]);
+    const other = randomUUID();
+    await db.query(`insert into public.glossary_entries
+      (id, headword_pinyin, heading_rich_text, sort_key, english_gloss_or_translation, entry_type, status, body_rich_text)
+      values ($1, 'Another SQL fixture', 'Another SQL fixture', 'fixture', '', 'text', 'draft', $2)`, [other, body]);
+    await db.query("select public.attach_glossary_attestation($1, $2)", [other, target.id]);
+    const deleteSql = async (passage, links) => (await db.query(
+      "select public.delete_shared_glossary_passage($1::jsonb, $2::uuid[]) as ok", [JSON.stringify(passage), links])).rows[0].ok;
+    assert.equal(await deleteSql(target, [entry]), false);
+    assert.equal(await deleteSql({ ...target, quotation_html: "Stale text" }, [entry, other]), false);
+    assert.equal(await deleteSql(target, [other, entry]), true);
+    const { rows: [remaining] } = await db.query(`select
+      exists (select from public.glossary_passages where id = $1) as passage,
+      exists (select from public.glossary_entry_passages where passage_id = $1) as links`, [target.id]);
+    assert.deepEqual(remaining, { passage: false, links: false });
+    assert.equal((await db.query("select body_rich_text from public.glossary_entries where id = $1", [other])).rows[0].body_rich_text, body);
     assert.equal((await db.query("select body_rich_text from public.glossary_entries where id = $1", [entry])).rows[0].body_rich_text, body);
-    console.log("Supabase migration SQL passed: permissions, legacy append, gap reuse, transactional rollback, stale snapshots and renumbering.");
+    console.log("Supabase migration SQL passed: permissions, numbering, stale snapshots and atomic shared passage deletion.");
   } finally {
     await db.close();
   }
@@ -151,6 +168,19 @@ try {
   assert.deepEqual((await read()).manualReferences, []);
   assert.deepEqual((await read(second)).manualReferences, [reference.id]);
   assert.ok((await request("/bibliography")).some(({ id }) => id === reference.id));
+  const shared = (await read()).passages.find(({ id }) => id === b.id);
+  const deleteShared = (passage, expectedLinks, status = 200) =>
+    request("/shared-passage-delete", { passage, expectedLinks }, status);
+  await deleteShared(shared, [first], 409);
+  await deleteShared(b, [first, second], 409);
+  assert.ok((await read()).passages.some(({ id }) => id === b.id));
+  assert.ok((await read(second)).passages.some(({ id }) => id === b.id));
+  await deleteShared(shared, [second, first]);
+  assert.ok(!(await request("/passages")).some(({ id }) => id === b.id));
+  await assertPositions([1, 2, 3]);
+  assert.equal((await read(second)).passages.length, 0);
+  for (const id of [first, second]) assert.equal((await read(id)).body_rich_text, body);
+  console.log("Shared passage deletion passed: stale record/links rejected, all links removed, body text preserved.");
   console.log("Disposable research pilot passed: new entries, attach/detach, slot reuse and append, atomic conflicts, renumbering, unchanged body, shared edits, and bibliography unlink.");
 } finally {
   if (server && server.exitCode === null && server.signalCode === null) {

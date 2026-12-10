@@ -26,6 +26,17 @@ describe("paste sanitization", () => {
     expect(sanitizePastedHtml(html, true)).toBe("<strong>Mòzǐ</strong> 墨子");
   });
 
+  it("keeps only canonical internal links when a translation opts in", () => {
+    const id = "a0000000-0000-4000-8000-000000000001";
+    const target = `/entries/${id}`;
+    const html = `<p><a href="${target}" data-entry-id="${id}" onclick="bad()"><i>Mòzǐ</i></a>
+      <a href="javascript:alert(1)" data-entry-id="${id}">external</a></p>`;
+    expect(sanitizePastedHtml(html, true, true)).toBe(
+      `<a class="glossary-link" href="${target}" data-entry-id="${id}"><em>Mòzǐ</em></a> external`
+    );
+    expect(sanitizePastedHtml(html, true)).toBe("<em>Mòzǐ</em> external");
+  });
+
   it("turns plain text paragraphs into normalized HTML", () => {
     const text = "First line\nstill first\n\nSecond paragraph";
 

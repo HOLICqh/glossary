@@ -119,6 +119,23 @@ const server = createServer(async (request, response) => {
         return send(response, 409, { error: "A selected record changed. Refresh and try again." });
       }
     }
+    if (request.method === "POST" && url.pathname === "/shared-passage-delete") {
+      const { passage, expectedLinks } = await readJson(request);
+      const deleted = await db.transaction(async (tx) => {
+        const { rows: [current] } = await tx.query(
+          "select quotation_html, translation_html, citation_html from glossary_passages where id = $1 for update", [passage.id]);
+        if (!current || Object.keys(current).some((field) => current[field] !== passage[field])) return false;
+        const { rows } = await tx.query(
+          "select entry_id from glossary_entry_passages where passage_id = $1 order by entry_id", [passage.id]);
+        const expected = expectedLinks.slice().sort();
+        if (rows.length !== expected.length || rows.some(({ entry_id }, index) => entry_id !== expected[index])) return false;
+        await tx.query("delete from glossary_entry_passages where passage_id = $1", [passage.id]);
+        await tx.query("delete from glossary_passages where id = $1", [passage.id]);
+        return true;
+      });
+      return deleted ? send(response, 200, { ok: true }) :
+        send(response, 409, { error: "The passage or its links changed. Review the updated record before deleting." });
+    }
     if (request.method === "POST" && url.pathname === "/unused-passage") {
       const { passageId } = await readJson(request);
       try {

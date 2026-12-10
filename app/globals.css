@@ -499,6 +499,19 @@ button.research-attestation-edit {
   min-width: 0;
 }
 
+.research-field-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-block-end: 0.25rem;
+}
+
+.research-field-toolbar button {
+  font-size: 0.85rem;
+  padding: 0.2rem 0.45rem;
+}
+
 .heading-editor {
   font-size: var(--heading-size);
   font-weight: 650;
@@ -544,7 +557,9 @@ button.research-attestation-edit {
   cursor: pointer;
 }
 
-.entry-body a {
+.entry-body a,
+.research-attestation a.glossary-link,
+.research-reading a.glossary-link {
   color: var(--accent);
   text-decoration: none;
   cursor: pointer;

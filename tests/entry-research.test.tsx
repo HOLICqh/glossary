@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { EntryResearchPanel } from "@/components/entry-research";
+import { EntryResearchPanel, Field } from "@/components/entry-research";
 import type { EntryResearch } from "@/lib/research-types";
 
 const passage = (ordinal: number) => ({
@@ -34,6 +34,46 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+function selectResearchText() {
+  const editable = document.querySelector<HTMLElement>("[contenteditable=true]");
+  const range = document.createRange();
+  if (!editable?.firstChild?.firstChild) throw new Error("Editor text not found");
+  editable.focus();
+  range.selectNodeContents(editable.firstChild.firstChild);
+  const selection = window.getSelection()!;
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+it("converts a selection in bibliography text without offering hotlinks", async () => {
+  const fetch = vi.fn(async () => Response.json({ text: "Mòzǐ" }));
+  vi.stubGlobal("fetch", fetch);
+  const update = vi.fn();
+  render(<Field label="Reference text" html="<p>墨子</p>" onChange={update} />);
+  expect(screen.queryByRole("button", { name: "Hotlink selection" })).toBeNull();
+  selectResearchText();
+  fireEvent.click(screen.getByRole("button", { name: "Pinyin selection" }));
+  await waitFor(() => expect(update).toHaveBeenCalledWith("<p>Mòzǐ</p>"));
+  expect(fetch).toHaveBeenCalledWith("/api/pinyin", expect.objectContaining({ method: "POST" }));
+});
+
+it("links selected translation text while preserving italics and restores the link when reopened", async () => {
+  const id = "a0000000-0000-4000-8000-000000000001";
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json([{ id, heading: "<em>Mòzǐ</em> 墨子" }])));
+  const update = vi.fn();
+  const form = render(<Field label="Translation" html="<p><em>Mozi</em></p>" hotlinks onChange={update} />);
+  selectResearchText();
+  fireEvent.click(screen.getByRole("button", { name: "Hotlink selection" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Mòzǐ 墨子" }));
+  const anchor = screen.getByRole("link", { name: "Mozi" });
+  expect(anchor.getAttribute("href")).toBe(`/entries/${id}`);
+  expect(anchor.closest("em") ?? anchor.querySelector("em")).not.toBeNull();
+  const stored = update.mock.lastCall?.[0] as string;
+  form.unmount();
+  render(<Field label="Translation" html={stored} hotlinks onChange={update} />);
+  expect(screen.getByRole("link", { name: "Mozi" }).getAttribute("href")).toBe(`/entries/${id}`);
 });
 
 it("loads both research controls on a new entry and hides position when there are no gaps", async () => {
@@ -84,6 +124,10 @@ it("requires confirmation for shared passage edits and keeps the form open on ca
   const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
   render(<EntryResearchPanel entryId="entry" body="" previewPassageRenumbering />);
   fireEvent.click(await screen.findByRole("button", { name: /Quotation 1/ }));
+  const quotation = screen.getByRole("group", { name: "Quotation" });
+  expect(within(quotation).queryByRole("button", { name: "Pinyin selection" })).toBeNull();
+  expect(within(screen.getByRole("group", { name: "Translation" }))
+    .getByRole("button", { name: "Pinyin selection" })).toBeDefined();
   fireEvent.click(screen.getByRole("button", { name: "Save passage" }));
   expect(actions).toEqual([]);
   expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Every glossary entry linked"));
@@ -112,10 +156,12 @@ it("creates a new passage in a chosen gap without a shared-edit confirmation", a
 });
 
 it("shows research records without editing controls in view mode", async () => {
-  setup([passage(2)], [reference.id]);
+  const id = "a0000000-0000-4000-8000-000000000001";
+  setup([{ ...passage(2), translation_html: `<p><a href="/entries/${id}" data-entry-id="${id}">Mozi</a></p>` }], [reference.id]);
   render(<EntryResearchPanel entryId="entry" body="" readOnly previewPassageRenumbering />);
   expect(await screen.findByText(reference.reference_html)).toBeDefined();
   expect(screen.getByText("Quotation 2")).toBeDefined();
+  expect(screen.getByRole("link", { name: "Mozi" }).getAttribute("href")).toBe(`/entries/${id}`);
   expect(within(screen.getByRole("region", { name: "Research records" })).queryAllByRole("button")).toEqual([]);
 });
 

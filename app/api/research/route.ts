@@ -7,9 +7,9 @@ import { getRepository } from "@/lib/repository";
 import { bibliographyUsage } from "@/lib/research-bibliography";
 import {
   attachResearchPassage, detachResearchPassage, getEntryResearch, getPassageCatalogue, linkResearchReference,
-  deleteUnusedPassage, deleteUnusedReference, getResearchCitationBodies, getResearchLibrary, importResearchBibliography, localPilot,
+  deleteSharedPassage, deleteUnusedPassage, deleteUnusedReference, getResearchCitationBodies, getResearchLibrary, importResearchBibliography, localPilot,
   passageNumberingEnabled, registerPilotResearchEntry, renumberResearchPassages, researchEnabled, saveLibraryPassage,
-  saveResearchPassage, saveResearchReference, unlinkResearchReference, updateResearchTags
+  saveResearchPassage, saveResearchReference, sharedPassageDeletionEnabled, unlinkResearchReference, updateResearchTags
 } from "@/lib/research-store";
 
 const id = z.string().uuid();
@@ -28,6 +28,9 @@ const action = z.discriminatedUnion("type", [
     id: optionalId, quotation_html: html.min(1), translation_html: html, citation_html: html
   }) }),
   z.object({ type: z.literal("delete-unused-passage"), passageId: id }),
+  z.object({ type: z.literal("delete-shared-passage"), passage: z.object({
+    id, quotation_html: html, translation_html: html, citation_html: html
+  }), expectedLinks: z.array(id).min(1).max(5000) }),
   z.object({
     type: z.literal("research-tags"), kind: z.enum(["passages", "bibliography"]),
     ids: z.array(id).min(1).max(5000), operation: z.enum(["add", "remove"]),
@@ -113,6 +116,10 @@ export async function POST(request: Request) {
   if (data.type === "library-passage" || data.type === "delete-unused-passage") {
     if (data.type === "delete-unused-passage") return deleteUnusedPassage(data.passageId);
     await saveLibraryPassage(data.passage);
+  }
+  if (data.type === "delete-shared-passage") {
+    if (!sharedPassageDeletionEnabled()) return new Response(null, { status: 404 });
+    return deleteSharedPassage(data.passage, data.expectedLinks);
   }
   if (data.type === "bibliography-import") {
     try {

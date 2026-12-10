@@ -107,6 +107,8 @@ with both `NEXT_PUBLIC_SUPABASE_URL` and `GLOSSARY_RESEARCH_STAGING_URL` pointin
 project, and use its server-only secret key. Leave the flag off on databases without the migration.
 To exercise the migration SQL and local pilot together, run
 `node scripts/test-research-pilot.mjs /path/to/pglite/dist`.
+Shared passage deletion additionally requires `202612100003_delete_shared_passages.sql`
+and `GLOSSARY_SHARED_PASSAGE_DELETION=true` on the deployment being tested.
 
 At the moment, editor login is still app-level password/cookie auth, not Supabase Auth user management. Supabase is now used for shared persistence.
 

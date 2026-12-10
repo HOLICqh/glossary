@@ -1,4 +1,4 @@
-import { scoreHeading } from "@/components/entry-workspace";
+import { scoreHeading } from "@/lib/heading-search";
 import { normalizeSearchText } from "@/lib/pinyin";
 
 describe("hotlink picker scoring", () => {

@@ -8,7 +8,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { containsPlaceholderTag, renderViewBodyHtml, splitEditorialNote } from "@/lib/body";
 import { citationDomRanges, updateCitationReview, type CitationReview } from "@/lib/citation-review";
 import { formatHeading, headingItalicRuns, normalizeHeadingKey, renderHeadingHtml, stripHtmlTags } from "@/lib/heading";
-import { normalizeCompactSearchText, normalizeSearchText, tokens } from "@/lib/pinyin";
+import { normalizeSearchText } from "@/lib/pinyin";
+import { scoreHeading } from "@/lib/heading-search";
 import type { GlossaryEntry, HeadingOption } from "@/lib/types";
 import {
   NativeRichEditor,
@@ -441,44 +442,4 @@ export function EntryWorkspace({
       )}
     </article>
   );
-}
-
-export function scoreHeading(heading: string, query: string): number {
-  if (!query) {
-    return 0;
-  }
-
-  const normalizedHeading = normalizeSearchText(stripHtmlTags(heading));
-  const compactHeading = normalizeCompactSearchText(stripHtmlTags(heading));
-  const compactQuery = normalizeCompactSearchText(query);
-
-  if (normalizedHeading === query) {
-    return 50;
-  }
-  if (normalizedHeading.startsWith(query)) {
-    return 30;
-  }
-  if (normalizedHeading.includes(query)) {
-    return 20;
-  }
-
-  if (compactQuery && compactHeading === compactQuery) {
-    return 40;
-  }
-  if (compactQuery && compactHeading.includes(compactQuery)) {
-    return 24;
-  }
-
-  const queryTokens = tokens(query);
-  if (!queryTokens.length) {
-    return 0;
-  }
-
-  const matchCount = queryTokens.filter((token) => normalizedHeading.includes(token)).length;
-  if (!matchCount) {
-    return 0;
-  }
-
-  const coverageScore = Math.round((matchCount / queryTokens.length) * 18);
-  return 6 + matchCount * 4 + coverageScore;
 }

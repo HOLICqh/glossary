@@ -20,6 +20,10 @@ export function passageNumberingEnabled(): boolean {
   return localPilot() || (researchEnabled() && process.env.GLOSSARY_PASSAGE_NUMBERING === "true");
 }
 
+export function sharedPassageDeletionEnabled(): boolean {
+  return localPilot() || (researchEnabled() && process.env.GLOSSARY_SHARED_PASSAGE_DELETION === "true");
+}
+
 export async function importResearchBibliography(
   source: string, token?: string, keyOverrides: Record<string, string> = {}
 ): Promise<Response> {
@@ -207,6 +211,23 @@ export async function deleteUnusedReference(reference: ResearchReference): Promi
   if (error) return Response.json({ error: "Could not delete the reference." }, { status: 503 });
   if (!data) return Response.json({ error: "This reference changed or no longer exists. Reopen it before trying again." }, { status: 409 });
   return Response.json({ ok: true });
+}
+
+export async function deleteSharedPassage(passage: ResearchPassage, expectedLinks: string[]) {
+  if (!localPilot()) {
+    const { data, error } = await getSupabaseAdmin().rpc("delete_shared_glossary_passage", {
+      target_passage: passage, expected_links: expectedLinks
+    });
+    if (error) return Response.json({ error: "Could not delete the shared passage." }, { status: 503 });
+    return data ? Response.json({ ok: true }) : Response.json({
+      error: "The passage or its links changed. Review the updated record before deleting."
+    }, { status: 409 });
+  }
+  return fetch(pilotOrigin() + "/shared-passage-delete", {
+    method: "POST",
+    headers: { Origin: "http://localhost:3000", "Content-Type": "application/json" },
+    body: JSON.stringify({ passage, expectedLinks })
+  });
 }
 
 export async function deleteUnusedPassage(passageId: string): Promise<Response> {

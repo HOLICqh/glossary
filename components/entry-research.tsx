@@ -4,9 +4,10 @@ import { useEffect, useRef, useState } from "react";
 import { NativeRichEditor, type NativeRichEditorHandle } from "@/components/native-rich-editor";
 import { formattedBibliographyPaste } from "@/lib/bibliography-clipboard";
 import { sanitizePastedHtml } from "@/lib/editor-html";
-import { stripHtmlTags } from "@/lib/heading";
+import { headingItalicRuns, stripHtmlTags } from "@/lib/heading";
 import { splitPassageCitation } from "@/lib/passage-citation.mjs";
 import type { EntryResearch, ResearchPassage, ResearchReference } from "@/lib/research-types";
+import type { HeadingOption } from "@/lib/types";
 import { resolveBibliography, sortBibliography } from "@/lib/research-bibliography";
 import { matchesResearchSearch, researchReadingHtml } from "@/lib/research-tags";
 import { splitEditorialNote } from "@/lib/body";
@@ -47,17 +48,80 @@ export function confirmSharedPassageEdit() {
   return window.confirm("Save changes to this shared passage? Every glossary entry linked to it will show the updated passage.");
 }
 
-export function Field({ label, html, onChange }: {
+export function Field({ label, html, onChange, hotlinks = false, pinyin = true }: {
   label: string;
   html: string;
   onChange: (html: string) => void;
+  hotlinks?: boolean;
+  pinyin?: boolean;
 }) {
   const editor = useRef<NativeRichEditorHandle>(null);
+  const [message, setMessage] = useState("");
+  const [pending, setPending] = useState(false);
+  const [matches, setMatches] = useState<{ html: string; options: HeadingOption[] } | null>(null);
+
+  async function useSelection(action: "pinyin" | "link") {
+    const field = editor.current;
+    const selection = field?.captureSelectionText() ?? "";
+    setMatches(null);
+    if (!field || !selection) {
+      setMessage(action === "pinyin" ? "Select Chinese text in this field first." : "Select text in the translation first.");
+      return;
+    }
+    const original = field.getHtml();
+    setMessage("");
+    setPending(true);
+    try {
+      const response = action === "pinyin" ? await fetch("/api/pinyin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: selection })
+      }) : await fetch(`/api/entries?heading=${encodeURIComponent(selection)}`);
+      if (!response.ok) throw new Error();
+      const result = await response.json();
+      if (editor.current?.getHtml() !== original) {
+        setMessage("The field changed. Select the text again.");
+      } else if (action === "pinyin") {
+        editor.current.replaceSelectionText(result.text);
+      } else {
+        setMatches({ html: original, options: result });
+      }
+    } catch {
+      setMessage(action === "pinyin" ? "Could not convert selection to pinyin." : "Could not look up glossary headings.");
+    } finally {
+      setPending(false);
+    }
+  }
+
   return (
     <div role="group" aria-label={label}>
-      <div>{label}</div>
+      <div className="research-field-toolbar">
+        <span>{label}</span>
+        {pinyin && <button type="button" disabled={pending} onMouseDown={(event) => event.preventDefault()}
+          onClick={() => void useSelection("pinyin")}>Pinyin selection</button>}
+        {hotlinks && <button type="button" disabled={pending} onMouseDown={(event) => event.preventDefault()}
+          onClick={() => void useSelection("link")}>Hotlink selection</button>}
+      </div>
       <NativeRichEditor ref={editor} className="editor-surface" placeholder={label}
-        initialHtml={sanitizePastedHtml(html)} onDirty={() => onChange(editor.current?.getHtml() ?? "")} />
+        initialHtml={sanitizePastedHtml(html, false, hotlinks)} onDirty={() => onChange(editor.current?.getHtml() ?? "")} />
+      {message && <div role="status">{message}</div>}
+      {matches && (
+        <div className="link-picker">
+          <div className="link-picker-header">
+            <strong>Link selection</strong>
+            <button type="button" onClick={() => setMatches(null)}>Close</button>
+          </div>
+          {matches.options.length ? <ul>{matches.options.map(({ id, heading }) => (
+            <li key={id}><button type="button" onClick={() => {
+              const field = editor.current;
+              if (field?.getHtml() === matches.html) field.insertLink(`/entries/${id}`, id);
+              else setMessage("The translation changed. Select the text again.");
+              setMatches(null);
+            }}>{headingItalicRuns(heading).map(({ text, italic }, index) =>
+              italic ? <i key={index}>{text}</i> : text)}</button></li>
+          ))}</ul> : <p>No matching glossary headings.</p>}
+        </div>
+      )}
     </div>
   );
 }
@@ -320,7 +384,7 @@ export function EntryResearchPanel({ entryId, body, readOnly = false, previewPas
             {stripHtmlTags(item.translation_html).trim() && (
               <>
                 <br />
-                <span dangerouslySetInnerHTML={{ __html: sanitizePastedHtml(item.translation_html, true) }} />
+                <span dangerouslySetInnerHTML={{ __html: sanitizePastedHtml(item.translation_html, true, readOnly) }} />
               </>
             )}
         </>;
@@ -387,6 +451,7 @@ export function EntryResearchPanel({ entryId, body, readOnly = false, previewPas
           {!passage.id && passageNumberPicker}
           {([["Quotation", "quotation_html"], ["Translation", "translation_html"], ["Passage citation", "citation_html"]] as const)
                 .map(([label, field]) => <Field key={field} label={label} html={passage[field]}
+              hotlinks={field === "translation_html"} pinyin={field !== "quotation_html"}
               onChange={(html) => setPassage((current) => current && { ...current, [field]: html })} />)}
           <div className="entry-actions">
             <button type="button" disabled={!stripHtmlTags(passage.quotation_html) || (!passage.id && !validNumber)} onClick={() => {
