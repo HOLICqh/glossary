@@ -2,6 +2,7 @@ import { env } from "@/lib/env";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { planBibliographyImport } from "@/lib/bibliography-import.mjs";
+import { editResearchTag } from "@/lib/research-tag-edit";
 import { getSupabaseAdmin } from "@/lib/supabase-server";
 import type { AttachedPassage, EntryResearch, ResearchLibraryData, ResearchPassage, ResearchReference } from "@/lib/research-types";
 
@@ -147,6 +148,31 @@ export async function getResearchCitationBodies() {
   const db = getSupabaseAdmin();
   return (await collectPages((start, end) => db.from("glossary_entries").select("id, body_rich_text")
     .order("id").range(start, end))).map(({ id, body_rich_text }) => ({ id, body: body_rich_text }));
+}
+
+export async function updateResearchTags(
+  kind: "passages" | "bibliography", ids: string[], operation: "add" | "remove", tag: string
+): Promise<Response> {
+  const library = await getResearchLibrary();
+  const selection = new Set(ids);
+  const records = library[kind].filter(({ id }) => selection.has(id));
+  const conflict = () => Response.json({ error: "A selected record changed or was deleted. Refresh and try again." }, { status: 409 });
+  if (records.length !== selection.size) return conflict();
+  const changes = records.flatMap((original) => {
+    const replacement = editResearchTag(original, operation, tag);
+    return JSON.stringify(original) === JSON.stringify(replacement) ? [] : [{ id: original.id, original, replacement }];
+  });
+  if (changes.length === 0) return Response.json({ updated: 0 });
+  if (localPilot()) {
+    return fetch(pilotOrigin() + "/research-tags", {
+      method: "POST", headers: { Origin: "http://localhost:3000", "Content-Type": "application/json" },
+      body: JSON.stringify({ kind, changes })
+    });
+  }
+  const { error } = await getSupabaseAdmin().rpc("edit_glossary_research_tags", { record_kind: kind, changes });
+  if (error?.code === "40001") return conflict();
+  if (error) throw new Error(error.message);
+  return Response.json({ updated: changes.length });
 }
 
 export async function deleteUnusedReference(reference: ResearchReference): Promise<Response> {

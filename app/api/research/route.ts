@@ -8,7 +8,7 @@ import { bibliographyUsage } from "@/lib/research-bibliography";
 import {
   attachResearchPassage, detachResearchPassage, getEntryResearch, getPassageCatalogue, linkResearchReference,
   deleteUnusedPassage, deleteUnusedReference, getResearchCitationBodies, getResearchLibrary, importResearchBibliography, localPilot,
-  researchEnabled, saveLibraryPassage, saveResearchPassage, saveResearchReference
+  researchEnabled, saveLibraryPassage, saveResearchPassage, saveResearchReference, updateResearchTags
 } from "@/lib/research-store";
 
 const id = z.string().uuid();
@@ -24,6 +24,11 @@ const action = z.discriminatedUnion("type", [
     id: optionalId, quotation_html: html.min(1), translation_html: html, citation_html: html
   }) }),
   z.object({ type: z.literal("delete-unused-passage"), passageId: id }),
+  z.object({
+    type: z.literal("research-tags"), kind: z.enum(["passages", "bibliography"]),
+    ids: z.array(id).min(1).max(5000), operation: z.enum(["add", "remove"]),
+    tag: z.string().max(100).regex(/^#[\p{L}\p{N}\p{M}_-]+$/u).transform((tag) => tag.toLowerCase())
+  }),
   z.object({ type: z.literal("delete-unused-reference"), reference: z.object({
     id, citation_key: z.string().max(300), reference_html: html
   }) }),
@@ -75,6 +80,13 @@ export async function POST(request: Request) {
   const input = action.safeParse(await request.json().catch(() => null));
   if (!input.success) return new Response(null, { status: 400 });
   const data = input.data;
+  if (data.type === "research-tags") {
+    try {
+      return await updateResearchTags(data.kind, data.ids, data.operation, data.tag);
+    } catch {
+      return Response.json({ error: "Could not update research tags." }, { status: 503 });
+    }
+  }
   if (data.type === "delete-unused-reference") {
     const [library, entries] = await Promise.all([
       getResearchLibrary(),

@@ -4,7 +4,8 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { BibliographyImport, Field, researchRequest } from "@/components/entry-research";
 import { stripHtmlTags } from "@/lib/heading";
-import { matchesResearchSearch, researchReadingHtml } from "@/lib/research-tags";
+import { matchesResearchSearch, researchReadingHtml, researchTagFields, researchTags } from "@/lib/research-tags";
+import { normalizeTagValue } from "@/lib/tag-helpers";
 import { bibliographyUsage, sortBibliography } from "@/lib/research-bibliography";
 import type { ResearchLibraryData, ResearchPassage, ResearchReference } from "@/lib/research-types";
 
@@ -17,6 +18,9 @@ export function ResearchLibrary() {
   const [limit, setLimit] = useState(20);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [tagEditor, setTagEditor] = useState(false);
+  const [tagInput, setTagInput] = useState("");
   const load = async () => setData(await researchRequest<ResearchLibraryData>("?library=1"));
   useEffect(() => { void load().catch(() => setMessage("Could not load the research library.")); }, []);
 
@@ -46,6 +50,9 @@ export function ResearchLibrary() {
     setPassage(null);
     setReference(null);
     setMessage("");
+    setSelectedIds(new Set());
+    setTagEditor(false);
+    setTagInput("");
   }
 
   const visiblePassages = data?.passages.filter((item) => matchesResearchSearch(query, [item.quotation_html, item.translation_html, item.citation_html])) ?? [];
@@ -55,6 +62,46 @@ export function ResearchLibrary() {
     : new Set(passageLinks.map(({ entry_id }) => entry_id));
   const uses = data?.entries.filter(({ id }) => linkedEntries.has(id)) ?? [];
   const count = tab === "passages" ? visiblePassages.length : visibleReferences.length;
+  const results = tab === "passages" ? visiblePassages : visibleReferences;
+  const selected = results.filter(({ id }) => selectedIds.has(id));
+  const allSelected = count > 0 && selected.length === count;
+  const tagCounts = new Map<string, number>();
+  for (const item of selected) {
+    for (const tag of researchTags(researchTagFields(item))) tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
+  }
+  const tag = normalizeTagValue(tagInput);
+  const validTag = /^#[\p{L}\p{N}\p{M}_-]+$/u.test(tag) && tag.length <= 100;
+  async function changeTag(operation: "add" | "remove") {
+    if (!validTag || !selected.length) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      const { updated } = await researchRequest<{ updated: number }>("", {
+        type: "research-tags", kind: tab, ids: selected.map(({ id }) => id), operation, tag
+      });
+      await load();
+      setSelectedIds(new Set(selected.map(({ id }) => id)));
+      setMessage(`${updated} ${updated === 1 ? "record updated" : "records updated"}.`);
+    } catch (error) {
+      await load().catch(() => {});
+      setMessage(error instanceof Error ? error.message : "Could not update research tags.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function selectionCheckbox(id: string) {
+    return <input type="checkbox" aria-label={`Select ${tab === "passages" ? "passage" : "reference"}`}
+      checked={selectedIds.has(id)} disabled={busy} onChange={(event) => {
+        const checked = event.target.checked;
+        setSelectedIds((ids) => {
+          const next = new Set(ids);
+          if (checked) next.add(id);
+          else next.delete(id);
+          return next;
+        });
+      }} />;
+  }
 
   return (
     <article className="panel rich-editor research-records">
@@ -66,26 +113,55 @@ export function ResearchLibrary() {
       {data && (
         <>
           <label>Search {tab}
-            <input value={query} onChange={(event) => { setQuery(event.target.value); setLimit(20); }} />
+            <input value={query} disabled={busy} placeholder="Text, #tag, or -#tag" onChange={(event) => {
+              setQuery(event.target.value);
+              setLimit(20);
+              setSelectedIds(new Set());
+            }} />
           </label>
           {!passage && !reference && (
             <div className="entry-actions">
+              <label className="list-select-option">
+                <input type="checkbox" aria-label="Select all search results" title="Select all search results"
+                  checked={allSelected} disabled={busy || !count}
+                  onChange={() => setSelectedIds(new Set(allSelected ? [] : results.map(({ id }) => id)))} />
+                {selected.length > 0 && <span className="selection-count">{selected.length} {selected.length === 1 ? "item" : "items"}</span>}
+              </label>
+              <button className="list-icon-button" type="button" title="Manage tags" aria-label="Manage tags"
+                aria-pressed={tagEditor} disabled={busy || !selected.length} onClick={() => setTagEditor(!tagEditor)}>#</button>
               {tab === "passages"
                 ? <button type="button" disabled={busy} onClick={() => setPassage({ id: "", quotation_html: "", translation_html: "", citation_html: "" })}>New passage</button>
                 : <button type="button" disabled={busy} onClick={() => setReference({ id: "", citation_key: "", reference_html: "" })}>New bibliography record</button>}
             </div>
           )}
+          {tagEditor && !!selected.length && !passage && !reference && (
+            <fieldset className="tag-manager panel" disabled={busy}>
+              <legend>Tags in selection</legend>
+              <div className="tag-manager-tags">
+                {[...tagCounts.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([value, total]) =>
+                  <button key={value} type="button" onClick={() => setTagInput(value)}>{value} ({total})</button>)}
+                {!tagCounts.size && <span className="muted">No tags on selected records.</span>}
+              </div>
+              <div className="tag-manager-controls">
+                <label>Tag <input value={tagInput} maxLength={100} onChange={(event) => setTagInput(event.target.value)} placeholder="#review" /></label>
+                <button type="button" disabled={!validTag} onClick={() => void changeTag("add")}>Add to selection</button>
+                <button type="button" disabled={!validTag || !tagCounts.has(tag)} onClick={() => void changeTag("remove")}>Remove from selection</button>
+              </div>
+            </fieldset>
+          )}
           {tab === "bibliography" && <BibliographyImport onImported={async () => { setReference(null); await load(); }} />}
           {!passage && !reference && (tab === "passages" ? (
-            <ul>{visiblePassages.slice(0, limit).map((item) => <li key={item.id}>
+            <ul className="research-picker-results research-library-results">{visiblePassages.slice(0, limit).map((item) => <li key={item.id}>
+              {selectionCheckbox(item.id)}
               <button type="button" disabled={busy} onClick={() => setPassage(item)}>
-                {stripHtmlTags(researchReadingHtml(item.quotation_html)).slice(0, 110) || "Untitled passage"}
+                <span>{stripHtmlTags(researchReadingHtml(item.quotation_html)) || "Untitled passage"}</span>
               </button>
             </li>)}</ul>
           ) : (
-            <ul>{visibleReferences.slice(0, limit).map((item) => <li key={item.id}>
+            <ul className="research-picker-results research-library-results">{visibleReferences.slice(0, limit).map((item) => <li key={item.id}>
+              {selectionCheckbox(item.id)}
               <button type="button" disabled={busy} onClick={() => setReference(item)}>
-                {item.citation_key ? item.citation_key + ": " : ""}{stripHtmlTags(researchReadingHtml(item.reference_html)).slice(0, 90) || "Untitled reference"}
+                <span>{item.citation_key ? item.citation_key + ": " : ""}{stripHtmlTags(researchReadingHtml(item.reference_html)) || "Untitled reference"}</span>
               </button>
             </li>)}</ul>
           ))}

@@ -24,11 +24,11 @@ function send(response, status, data) {
   response.end(JSON.stringify(data));
 }
 
-async function readJson(request) {
+async function readJson(request, limit = 1_000_000) {
   let text = "";
   for await (const chunk of request) {
     text += chunk;
-    if (text.length > 1_000_000) throw new Error("Request too large.");
+    if (text.length > limit) throw new Error("Request too large.");
   }
   return JSON.parse(text);
 }
@@ -95,6 +95,16 @@ const server = createServer(async (request, response) => {
           coalesce((select jsonb_agg(ep) from glossary_entry_passages ep), '[]') as "passageLinks",
           coalesce((select jsonb_agg(er) from glossary_entry_references er), '[]') as "referenceLinks"`);
       return send(response, 200, library);
+    }
+    if (request.method === "POST" && url.pathname === "/research-tags") {
+      const { kind, changes } = await readJson(request, 32_000_000);
+      try {
+        await db.query("select public.edit_glossary_research_tags($1, $2::jsonb)", [kind, JSON.stringify(changes)]);
+        return send(response, 200, { updated: changes.length });
+      } catch (error) {
+        if (error.code !== "40001") throw error;
+        return send(response, 409, { error: "A selected record changed. Refresh and try again." });
+      }
     }
     if (request.method === "POST" && url.pathname === "/unused-passage") {
       const { passageId } = await readJson(request);

@@ -333,6 +333,33 @@ button {
   overflow-wrap: anywhere;
 }
 
+.research-library-results li {
+  align-items: center;
+  justify-content: flex-start;
+}
+
+.research-library-results li > input[type="checkbox"] {
+  flex: 0 0 1rem;
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  padding: 0;
+}
+
+.research-library-results li > button {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.research-library-results li > button > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
 .entry-body:has(+ .research-records .research-attestation) {
   min-height: 0;
 }

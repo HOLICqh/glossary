@@ -69,10 +69,9 @@ export function normalizeEntryBodyTags(
     body.appendChild(paragraph);
   }
 
-  return {
-    html: body.innerHTML.trim() + note,
-    tags
-  };
+  const result = { html: body.innerHTML.trim() + note, tags };
+  dom.window.close();
+  return result;
 }
 
 function pruneEmptyNodes(root: HTMLElement) {
