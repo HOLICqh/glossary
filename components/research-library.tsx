@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { BibliographyImport, Field, researchRequest } from "@/components/entry-research";
 import { splitEditorialNote } from "@/lib/body";
 import { stripHtmlTags } from "@/lib/heading";
-import { normalizeSearchText } from "@/lib/pinyin";
+import { matchesResearchSearch, researchReadingHtml } from "@/lib/research-tags";
 import { resolveBibliography, sortBibliography } from "@/lib/research-bibliography";
 import type { ResearchLibraryData, ResearchPassage, ResearchReference } from "@/lib/research-types";
 
@@ -47,22 +47,21 @@ export function ResearchLibrary() {
     setMessage("");
   }
 
-  const matches = (html: string) => normalizeSearchText(stripHtmlTags(html)).includes(normalizeSearchText(query));
-  const visiblePassages = data?.passages.filter((item) => matches([item.quotation_html, item.translation_html, item.citation_html].join(" "))) ?? [];
-  const visibleReferences = sortBibliography(data?.bibliography.filter((item) => matches([item.citation_key, item.reference_html].join(" "))) ?? []);
+  const visiblePassages = data?.passages.filter((item) => matchesResearchSearch(query, [item.quotation_html, item.translation_html, item.citation_html])) ?? [];
+  const visibleReferences = sortBibliography(data?.bibliography.filter((item) => matchesResearchSearch(query, [item.citation_key, item.reference_html])) ?? []);
   const passageLinks = data?.passageLinks.filter(({ passage_id }) => passage_id === passage?.id) ?? [];
   const linkedEntries = new Set(passageLinks.map(({ entry_id }) => entry_id));
   if (reference && data) {
     const index = data.bibliography.findIndex(({ id }) => id === reference.id);
     if (index >= 0) {
       const records = data.bibliography.map((item) => ({
-        citationKey: item.citation_key, text: stripHtmlTags(item.reference_html)
+        citationKey: item.citation_key, text: stripHtmlTags(researchReadingHtml(item.reference_html))
       }));
       const passageById = new Map(data.passages.map((item) => [item.id, item]));
       const locations = new Map<string, string[]>();
       for (const { entry_id, passage_id } of data.passageLinks) {
         const citation = passageById.get(passage_id)?.citation_html;
-        if (citation) locations.set(entry_id, [...(locations.get(entry_id) ?? []), stripHtmlTags(citation)]);
+        if (citation) locations.set(entry_id, [...(locations.get(entry_id) ?? []), stripHtmlTags(researchReadingHtml(citation))]);
       }
       for (const { id, body } of data.entries) {
         const manual = data.referenceLinks.some((link) => link.entry_id === id && link.reference_id === reference.id);
@@ -91,13 +90,13 @@ export function ResearchLibrary() {
           {!passage && !reference && (tab === "passages" ? (
             <ul>{visiblePassages.slice(0, limit).map((item) => <li key={item.id}>
               <button type="button" disabled={busy} onClick={() => setPassage(item)}>
-                {stripHtmlTags(item.quotation_html).slice(0, 110)}
+                {stripHtmlTags(researchReadingHtml(item.quotation_html)).slice(0, 110) || "Untitled passage"}
               </button>
             </li>)}</ul>
           ) : (
             <ul>{visibleReferences.slice(0, limit).map((item) => <li key={item.id}>
               <button type="button" disabled={busy} onClick={() => setReference(item)}>
-                {item.citation_key ? item.citation_key + ": " : ""}{stripHtmlTags(item.reference_html).slice(0, 90)}
+                {item.citation_key ? item.citation_key + ": " : ""}{stripHtmlTags(researchReadingHtml(item.reference_html)).slice(0, 90) || "Untitled reference"}
               </button>
             </li>)}</ul>
           ))}
@@ -106,6 +105,7 @@ export function ResearchLibrary() {
           {(passage || reference) && (
             <fieldset className="rich-editor" disabled={busy} key={passage?.id ?? reference?.id}>
               <legend>{passage ? "Edit shared passage" : "Edit bibliography record"}</legend>
+              <p className="muted">Add #tags to the text to make this record searchable by tag. Tags are hidden outside the edit fields.</p>
               {linkedEntries.size ? (
                 <div>Used by:
                   <ul>{uses.map(({ id, heading }) => <li key={id}><Link href={`/entries/${id}`}>{heading}</Link></li>)}</ul>

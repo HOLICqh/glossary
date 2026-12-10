@@ -5,10 +5,11 @@ import { NativeRichEditor, type NativeRichEditorHandle } from "@/components/nati
 import { formattedBibliographyPaste } from "@/lib/bibliography-clipboard";
 import { sanitizePastedHtml } from "@/lib/editor-html";
 import { stripHtmlTags } from "@/lib/heading";
-import { normalizeSearchText } from "@/lib/pinyin";
 import { splitPassageCitation } from "@/lib/passage-citation.mjs";
 import type { EntryResearch, ResearchPassage, ResearchReference } from "@/lib/research-types";
 import { resolveBibliography } from "@/lib/research-bibliography";
+import { matchesResearchSearch, researchReadingHtml } from "@/lib/research-tags";
+import { splitEditorialNote } from "@/lib/body";
 
 export async function researchRequest<T>(query: string, action?: object): Promise<T> {
   const response = await fetch("/api/research" + query, action && {
@@ -181,31 +182,33 @@ export function EntryResearchPanel({ entryId, body, readOnly = false }: {
   }
 
   if (!data) return <p role="status">{status || "Loading research records..."}</p>;
+  const displayHtml = (html: string) => readOnly ? researchReadingHtml(html) : splitEditorialNote(html).body;
   const passages = data.passages.map((item) => {
-    if (stripHtmlTags(item.citation_html)) return item;
-    const { quotationHtml, citationHtml } = splitPassageCitation(item.quotation_html, document);
-    return { ...item, quotation_html: quotationHtml, citation_html: citationHtml };
+    const citation = displayHtml(item.citation_html);
+    const quotation = displayHtml(item.quotation_html);
+    const translation = displayHtml(item.translation_html);
+    const { quotationHtml, citationHtml } = stripHtmlTags(citation)
+      ? { quotationHtml: quotation, citationHtml: citation }
+      : splitPassageCitation(quotation, document);
+    return { ...item, quotation_html: quotationHtml, translation_html: translation, citation_html: citationHtml };
   });
   const references = resolveBibliography(
-    data.bibliography.map((item) => ({ citationKey: item.citation_key, text: stripHtmlTags(item.reference_html) })),
+    data.bibliography.map((item) => ({ citationKey: item.citation_key, text: stripHtmlTags(researchReadingHtml(item.reference_html)) })),
     data.bibliography.flatMap((item, index) => data.manualReferences.includes(item.id) ? [index] : []),
-    [body, ...passages.map((item) => item.citation_html)].map(stripHtmlTags)
+    [body, ...passages.map((item) => item.citation_html)].map((html) => stripHtmlTags(researchReadingHtml(html)))
   );
   const citations = passages.filter((item) => stripHtmlTags(item.citation_html));
   if (readOnly && passages.length === 0 && references.length === 0) return null;
-  const searchText = normalizeSearchText(query);
   const attachedIds = new Set(passages.map(({ id }) => id));
   const matches = (catalogue ?? []).filter((item) =>
-    !attachedIds.has(item.id) && (!searchText ||
-      [item.quotation_html, item.translation_html, item.citation_html].some((html) =>
-        normalizeSearchText(stripHtmlTags(html)).includes(searchText)
-      ))
+    !attachedIds.has(item.id) && matchesResearchSearch(query,
+      [item.quotation_html, item.translation_html, item.citation_html])
   );
 
   return (
     <section className="rich-editor research-records" aria-label="Research records">
       {passages.length === 0 && !readOnly && <p className="muted">No shared passages attached.</p>}
-      {passages.map((item) => (
+      {passages.map((item, index) => (
         <div key={item.ordinal}>
           <p className="research-attestation">[{item.ordinal}]{" "}
             <span className="research-quotation" lang="zh-Hant"
@@ -219,7 +222,7 @@ export function EntryResearchPanel({ entryId, body, readOnly = false }: {
           </p>
           {!readOnly && (
             <div className="entry-actions">
-              <button type="button" disabled={busy} onClick={() => setPassage(item)}>Edit passage [{item.ordinal}]</button>
+              <button type="button" disabled={busy} onClick={() => setPassage(data.passages[index])}>Edit passage [{item.ordinal}]</button>
               <button type="button" disabled={busy} onClick={() => {
                 if (!window.confirm(`Remove passage [${item.ordinal}] from this entry? The shared passage and any links from other entries will be kept. Check the entry body for references to this number.`)) return;
                 void save({ type: "detach", entryId, passageId: item.id, ordinal: item.ordinal }, "Passage removed from this entry.", () => {
@@ -242,7 +245,7 @@ export function EntryResearchPanel({ entryId, body, readOnly = false }: {
           {matches.slice(0, resultLimit).map((item) => (
             <button type="button" key={item.id} disabled={busy}
               onClick={() => void save({ type: "attach", entryId, passageId: item.id }, "Passage attached.")}>
-              {stripHtmlTags(item.quotation_html)}
+              {stripHtmlTags(displayHtml(item.quotation_html)) || "Untitled passage"}
             </button>
           ))}
           {matches.length > resultLimit && <button type="button" onClick={() => setResultLimit(resultLimit + 20)}>Show more passages</button>}
@@ -276,14 +279,14 @@ export function EntryResearchPanel({ entryId, body, readOnly = false }: {
       {(!readOnly || references.length > 0) && <h2>Bibliography</h2>}
       {!readOnly && !references.length && <p className="muted">No matched or manually linked references.</p>}
       {references.map((index) => <p key={data.bibliography[index].id}
-        dangerouslySetInnerHTML={{ __html: sanitizePastedHtml(data.bibliography[index].reference_html, true) }} />)}
+        dangerouslySetInnerHTML={{ __html: sanitizePastedHtml(displayHtml(data.bibliography[index].reference_html), true) }} />)}
       {!readOnly && <details>
         <summary>Bibliography editor</summary>
         <label>Bibliography record<select value={reference?.id || ""} disabled={busy}
           onChange={(event) => setReference(data.bibliography.find(({ id }) => id === event.target.value) ?? null)}>
           <option value="">Choose a record</option>
           {data.bibliography.map((item) => <option value={item.id} key={item.id}>
-            {item.citation_key || stripHtmlTags(item.reference_html).slice(0, 70)}
+            {item.citation_key || stripHtmlTags(displayHtml(item.reference_html)).slice(0, 70) || "Untitled reference"}
           </option>)}
         </select></label>
         <button type="button" disabled={busy} onClick={() => setReference({ id: "", citation_key: "", reference_html: "" })}>Create bibliography record</button>

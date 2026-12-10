@@ -1,4 +1,5 @@
 import { stripHtmlTags } from "@/lib/heading";
+import { researchReadingHtml } from "@/lib/research-tags";
 import type { ResearchReference } from "@/lib/research-types";
 
 export type BibliographyRecord = { citationKey: string; text: string };
@@ -9,7 +10,7 @@ export function sortBibliography(references: ResearchReference[]): ResearchRefer
   return references
     .map((reference) => ({
       reference,
-      key: reference.citation_key.trim().replace(/^\*+|\*+$/g, "").trim() || stripHtmlTags(reference.reference_html)
+      key: reference.citation_key.trim().replace(/^\*+|\*+$/g, "").trim() || stripHtmlTags(researchReadingHtml(reference.reference_html))
     }))
     .sort((a, b) => bibliographyOrder.compare(a.key, b.key) || a.reference.id.localeCompare(b.reference.id))
     .map(({ reference }) => reference);
