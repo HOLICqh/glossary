@@ -29,6 +29,50 @@ try {
     for (const name of (await readdir(migrations)).filter((name) => name.endsWith(".sql")).sort()) {
       await db.exec(await readFile(new URL(name, migrations), "utf8"));
     }
+    const entry = randomUUID();
+    await db.query(`insert into public.glossary_entries
+      (id, headword_pinyin, heading_rich_text, sort_key, english_gloss_or_translation, entry_type, status, body_rich_text)
+      values ($1, 'SQL fixture', 'SQL fixture', 'fixture', '', 'text', 'draft', $2)`, [entry, body]);
+    await db.exec("grant usage on schema public to anon, authenticated, service_role");
+    const functions = [
+      "attach_glossary_attestation(uuid,uuid,integer)", "create_glossary_attestation(uuid,text,text,text,integer)",
+      "detach_glossary_attestation(uuid,uuid,integer)", "renumber_glossary_attestations(uuid,jsonb)"
+    ];
+    for (const name of functions) {
+      const { rows: [permissions] } = await db.query(`select
+        has_function_privilege('anon', $1, 'execute') as anon,
+        has_function_privilege('authenticated', $1, 'execute') as authenticated,
+        has_function_privilege('service_role', $1, 'execute') as service`, ["public." + name]);
+      assert.deepEqual(permissions, { anon: false, authenticated: false, service: true });
+    }
+    const createSql = (ordinal) => db.query(
+      "select public.create_glossary_attestation($1, 'SQL passage', '', '', $2)", [entry, ordinal]);
+    const readSql = async () => (await db.query(
+      "select passage_id as id, ordinal from public.glossary_entry_passages where entry_id = $1 order by ordinal", [entry])).rows;
+    const renumberSql = async (expected) => (await db.query(
+      "select public.renumber_glossary_attestations($1, $2::jsonb) as ok", [entry, JSON.stringify(expected)])).rows[0].ok;
+    const detachSql = (link) => db.query(
+      "select public.detach_glossary_attestation($1, $2, $3)", [entry, link.id, link.ordinal]);
+    await createSql(null);
+    await db.query("select public.create_glossary_attestation($1, 'Legacy append', '', '')", [entry]);
+    await createSql(null);
+    const original = await readSql();
+    await detachSql(original[1]);
+    assert.equal(await renumberSql(original), false);
+    await db.query("select public.attach_glossary_attestation($1, $2, 2)", [entry, original[1].id]);
+    assert.deepEqual(await readSql(), original);
+    await detachSql(original[1]);
+    await createSql(2);
+    const { rows: [{ count }] } = await db.query("select count(*)::int from public.glossary_passages");
+    await assert.rejects(createSql(2), { code: "23505" });
+    await assert.rejects(createSql(4), { code: "23505" });
+    assert.equal((await db.query("select count(*)::int from public.glossary_passages")).rows[0].count, count);
+    await detachSql(original[0]);
+    const gaps = await readSql();
+    assert.equal(await renumberSql(gaps), true);
+    assert.deepEqual(await readSql(), gaps.map(({ id }, index) => ({ id, ordinal: index + 1 })));
+    assert.equal((await db.query("select body_rich_text from public.glossary_entries where id = $1", [entry])).rows[0].body_rich_text, body);
+    console.log("Supabase migration SQL passed: permissions, legacy append, gap reuse, transactional rollback, stale snapshots and renumbering.");
   } finally {
     await db.close();
   }

@@ -101,6 +101,13 @@ If `EDITOR_PASSWORD` is not set, the login page exposes a local demo sign-in but
 
 The app still accepts the older `SUPABASE_SERVICE_ROLE_KEY` env var name temporarily for compatibility, but `SUPABASE_SECRET_KEY` is the preferred name.
 
+For hosted passage-numbering previews, apply `202612100002_number_research_passages.sql` to the
+dedicated staging database first. Set `GLOSSARY_PASSAGE_NUMBERING=true` only on the preview,
+with both `NEXT_PUBLIC_SUPABASE_URL` and `GLOSSARY_RESEARCH_STAGING_URL` pointing to the staging
+project, and use its server-only secret key. Leave the flag off on databases without the migration.
+To exercise the migration SQL and local pilot together, run
+`node scripts/test-research-pilot.mjs /path/to/pglite/dist`.
+
 At the moment, editor login is still app-level password/cookie auth, not Supabase Auth user management. Supabase is now used for shared persistence.
 
 ## Project structure

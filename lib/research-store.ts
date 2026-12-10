@@ -16,6 +16,10 @@ export function researchEnabled(): boolean {
     process.env.GLOSSARY_RESEARCH_STAGING_URL === env.supabaseUrl);
 }
 
+export function passageNumberingEnabled(): boolean {
+  return localPilot() || (researchEnabled() && process.env.GLOSSARY_PASSAGE_NUMBERING === "true");
+}
+
 export async function importResearchBibliography(
   source: string, token?: string, keyOverrides: Record<string, string> = {}
 ): Promise<Response> {
@@ -273,8 +277,10 @@ export async function saveResearchPassage(id: string, passage: ResearchPassage, 
   if (passageId) {
     checked(await db.from("glossary_passages").update(fields).eq("id", passageId).select("id").single());
   } else {
-    const { error } = await db.rpc("create_glossary_attestation", { target_entry: id, ...fields });
-    if (error) throw new Error(error.message);
+    const { error } = await db.rpc("create_glossary_attestation", {
+      target_entry: id, ...fields, ...(passageNumberingEnabled() ? { target_ordinal: ordinal ?? null } : {})
+    });
+    if (error) throw new Error(error.code === "23505" ? "Passage number already in use." : error.message);
   }
 }
 
@@ -284,9 +290,10 @@ export async function attachResearchPassage(entryId: string, passageId: string, 
     return;
   }
   const { error } = await getSupabaseAdmin().rpc("attach_glossary_attestation", {
-    target_entry: entryId, target_passage: passageId
+    target_entry: entryId, target_passage: passageId,
+    ...(passageNumberingEnabled() ? { target_ordinal: ordinal ?? null } : {})
   });
-  if (error) throw new Error(error.message);
+  if (error) throw new Error(error.code === "23505" ? "Passage number already in use." : error.message);
 }
 
 export async function detachResearchPassage(entryId: string, passageId: string, ordinal: number): Promise<void> {
@@ -294,12 +301,25 @@ export async function detachResearchPassage(entryId: string, passageId: string, 
     await pilot("/detach", "POST", { entryId, passageId, ordinal });
     return;
   }
+  if (passageNumberingEnabled()) {
+    const { error } = await getSupabaseAdmin().rpc("detach_glossary_attestation", {
+      target_entry: entryId, target_passage: passageId, target_ordinal: ordinal
+    });
+    if (error) throw new Error(error.message);
+    return;
+  }
   const { error } = await getSupabaseAdmin().from("glossary_entry_passages").delete()
     .eq("entry_id", entryId).eq("ordinal", ordinal).eq("passage_id", passageId);
   if (error) throw new Error(error.message);
 }
 
-export function renumberPilotPassages(entryId: string, expected: { id: string; ordinal: number }[]) {
+export async function renumberResearchPassages(entryId: string, expected: { id: string; ordinal: number }[]) {
+  if (!localPilot()) {
+    const { data, error } = await getSupabaseAdmin().rpc("renumber_glossary_attestations", { target_entry: entryId, expected });
+    if (error) throw new Error(error.message);
+    return data ? Response.json({ ok: true })
+      : Response.json({ error: "Passages changed. Reload the entry to review the latest numbering." }, { status: 409 });
+  }
   return fetch(pilotOrigin() + "/renumber-passages", {
     method: "POST",
     headers: { Origin: "http://localhost:3000", "Content-Type": "application/json" },

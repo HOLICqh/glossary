@@ -8,7 +8,8 @@ import { bibliographyUsage } from "@/lib/research-bibliography";
 import {
   attachResearchPassage, detachResearchPassage, getEntryResearch, getPassageCatalogue, linkResearchReference,
   deleteUnusedPassage, deleteUnusedReference, getResearchCitationBodies, getResearchLibrary, importResearchBibliography, localPilot,
-  registerPilotResearchEntry, renumberPilotPassages, researchEnabled, saveLibraryPassage, saveResearchPassage, saveResearchReference, unlinkResearchReference, updateResearchTags
+  passageNumberingEnabled, registerPilotResearchEntry, renumberResearchPassages, researchEnabled, saveLibraryPassage,
+  saveResearchPassage, saveResearchReference, unlinkResearchReference, updateResearchTags
 } from "@/lib/research-store";
 
 const id = z.string().uuid();
@@ -85,7 +86,7 @@ export async function POST(request: Request) {
   if (!input.success) return new Response(null, { status: 400 });
   const data = input.data;
   if ((data.type === "attach" || data.type === "passage") && data.ordinal !== undefined &&
-      (!localPilot() || (data.type === "passage" && data.passage.id))) return new Response(null, { status: 400 });
+      (!passageNumberingEnabled() || (data.type === "passage" && data.passage.id))) return new Response(null, { status: 400 });
   if ((data.type === "attach" || data.type === "reference-link" || (data.type === "passage" && !data.passage.id)) && localPilot()) {
     const entry = await getRepository().getById(data.entryId);
     if (!entry) return new Response(null, { status: 404 });
@@ -133,8 +134,8 @@ export async function POST(request: Request) {
   }
   if (data.type === "detach") await detachResearchPassage(data.entryId, data.passageId, data.ordinal);
   if (data.type === "renumber-passages") {
-    if (!localPilot()) return new Response(null, { status: 404 });
-    return renumberPilotPassages(data.entryId, data.expected);
+    if (!passageNumberingEnabled()) return new Response(null, { status: 404 });
+    return renumberResearchPassages(data.entryId, data.expected);
   }
   if (data.type === "reference") await saveResearchReference(data.reference);
   if (data.type === "reference-link") await linkResearchReference(data.entryId, data.referenceId);

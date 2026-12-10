@@ -5,7 +5,7 @@ import { EntryWorkspace } from "@/components/entry-workspace";
 import { getUserRole } from "@/lib/auth";
 import { containsPlaceholderTag, omitEditorialNote } from "@/lib/body";
 import { getRepository } from "@/lib/repository";
-import { localPilot, migratedPassageCount, researchEnabled } from "@/lib/research-store";
+import { migratedPassageCount, passageNumberingEnabled, researchEnabled } from "@/lib/research-store";
 import { projectLegacyAttestations } from "@/lib/attestation-migration.mjs";
 
 export const dynamic = "force-dynamic";
@@ -40,7 +40,7 @@ export default async function EntryPage({
         backHref={query.back || "/"}
         headingOptions={headingOptions}
         showResearch={showResearch}
-        previewPassageRenumbering={localPilot()}
+        previewPassageRenumbering={passageNumberingEnabled()}
         bodyProjection={role === "editor" ? projection ?? undefined : undefined}
       />
     </AppShell>
