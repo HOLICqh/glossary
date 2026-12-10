@@ -2,6 +2,13 @@ import { expect, it } from "vitest";
 
 import { planBibliographyImport } from "@/lib/bibliography-import.mjs";
 
+it("updates existing records by their primary key and does not duplicate an alias", () => {
+  const catalogue = [{ id: "existing", citation_key: "Fung (1952); Bodde (1952)", reference_html: "<p>Old.</p>" }];
+  expect(planBibliographyImport("@Fung (1952)\nUpdated.", catalogue)[0])
+    .toMatchObject({ status: "update", id: "existing" });
+  expect(planBibliographyImport("@Bodde (1952)\nUpdated.", catalogue)[0].status).toBe("review");
+});
+
 it("accepts title-only keys in the source or preview and matches legacy italic markers", () => {
   const reference = "*Zhuāngzǐ* 莊子. Revised edition.";
   const catalogue = [{ id: "existing", citation_key: "Zhuāngzǐ*", reference_html: "<p>Old reference.</p>" }];

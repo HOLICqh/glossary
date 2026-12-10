@@ -313,6 +313,26 @@ button {
   font-family: var(--entry-font);
 }
 
+.research-picker-results {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.research-picker-results li {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 0.8rem;
+  padding: 0.6rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.research-picker-results li > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .entry-body:has(+ .research-records .research-attestation) {
   min-height: 0;
 }

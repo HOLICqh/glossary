@@ -143,6 +143,29 @@ export async function getResearchLibrary(): Promise<Omit<ResearchLibraryData, "e
   return { passages, bibliography, passageLinks, referenceLinks };
 }
 
+export async function getResearchCitationBodies() {
+  const db = getSupabaseAdmin();
+  return (await collectPages((start, end) => db.from("glossary_entries").select("id, body_rich_text")
+    .order("id").range(start, end))).map(({ id, body_rich_text }) => ({ id, body: body_rich_text }));
+}
+
+export async function deleteUnusedReference(reference: ResearchReference): Promise<Response> {
+  if (localPilot()) {
+    return fetch(pilotOrigin() + "/unused-reference", {
+      method: "POST",
+      headers: { Origin: "http://localhost:3000", "Content-Type": "application/json" },
+      body: JSON.stringify(reference)
+    });
+  }
+  const { data, error } = await getSupabaseAdmin().from("glossary_bibliography").delete()
+    .eq("id", reference.id).eq("citation_key", reference.citation_key)
+    .eq("reference_html", reference.reference_html).select("id").maybeSingle();
+  if (error?.code === "23503") return Response.json({ error: "This reference is still linked to an entry." }, { status: 409 });
+  if (error) return Response.json({ error: "Could not delete the reference." }, { status: 503 });
+  if (!data) return Response.json({ error: "This reference changed or no longer exists. Reopen it before trying again." }, { status: 409 });
+  return Response.json({ ok: true });
+}
+
 export async function deleteUnusedPassage(passageId: string): Promise<Response> {
   if (localPilot()) {
     return fetch(pilotOrigin() + "/unused-passage", {
@@ -188,6 +211,17 @@ export async function getPassagesForExport(ids: string[]): Promise<Map<string, A
     }
   }
   return result;
+}
+
+export async function saveLibraryPassage(passage: ResearchPassage): Promise<void> {
+  if (passage.id) return saveResearchPassage("", passage);
+  const { quotation_html, translation_html, citation_html } = passage;
+  const fields = { quotation_html, translation_html, citation_html };
+  if (localPilot()) {
+    await pilot("/passages", "POST", fields);
+  } else {
+    checked(await getSupabaseAdmin().from("glossary_passages").insert(fields).select("id").single());
+  }
 }
 
 export async function saveResearchPassage(id: string, passage: ResearchPassage): Promise<void> {

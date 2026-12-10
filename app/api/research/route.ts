@@ -4,10 +4,11 @@ import { containsPlaceholderTag } from "@/lib/body";
 import { formatHeading, stripHtmlTags } from "@/lib/heading";
 import { publicEntryResearch } from "@/lib/public-research";
 import { getRepository } from "@/lib/repository";
+import { bibliographyUsage } from "@/lib/research-bibliography";
 import {
   attachResearchPassage, detachResearchPassage, getEntryResearch, getPassageCatalogue, linkResearchReference,
-  deleteUnusedPassage, getResearchLibrary, importResearchBibliography,
-  researchEnabled, saveResearchPassage, saveResearchReference
+  deleteUnusedPassage, deleteUnusedReference, getResearchCitationBodies, getResearchLibrary, importResearchBibliography, localPilot,
+  researchEnabled, saveLibraryPassage, saveResearchPassage, saveResearchReference
 } from "@/lib/research-store";
 
 const id = z.string().uuid();
@@ -20,9 +21,12 @@ const action = z.discriminatedUnion("type", [
   z.object({ type: z.literal("attach"), entryId: id, passageId: id }),
   z.object({ type: z.literal("detach"), entryId: id, passageId: id, ordinal: z.number().int().min(1).max(2147483647) }),
   z.object({ type: z.literal("library-passage"), passage: z.object({
-    id, quotation_html: html.min(1), translation_html: html, citation_html: html
+    id: optionalId, quotation_html: html.min(1), translation_html: html, citation_html: html
   }) }),
   z.object({ type: z.literal("delete-unused-passage"), passageId: id }),
+  z.object({ type: z.literal("delete-unused-reference"), reference: z.object({
+    id, citation_key: z.string().max(300), reference_html: html
+  }) }),
   z.object({ type: z.literal("reference"), reference: z.object({
     id: optionalId, citation_key: z.string().max(300), reference_html: html.min(1)
   }) }),
@@ -71,9 +75,20 @@ export async function POST(request: Request) {
   const input = action.safeParse(await request.json().catch(() => null));
   if (!input.success) return new Response(null, { status: 400 });
   const data = input.data;
+  if (data.type === "delete-unused-reference") {
+    const [library, entries] = await Promise.all([
+      getResearchLibrary(),
+      localPilot() ? getRepository().list().then((rows) => rows.map((entry) => ({ id: entry.id, body: entry.body_rich_text })))
+        : getResearchCitationBodies()
+    ]);
+    if (bibliographyUsage(library, entries, data.reference.id).size > 0) {
+      return Response.json({ error: "This reference is still cited or linked by an entry." }, { status: 409 });
+    }
+    return deleteUnusedReference(data.reference);
+  }
   if (data.type === "library-passage" || data.type === "delete-unused-passage") {
     if (data.type === "delete-unused-passage") return deleteUnusedPassage(data.passageId);
-    await saveResearchPassage("", data.passage);
+    await saveLibraryPassage(data.passage);
   }
   if (data.type === "bibliography-import") {
     try {

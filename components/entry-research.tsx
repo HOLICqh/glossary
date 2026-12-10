@@ -7,7 +7,7 @@ import { sanitizePastedHtml } from "@/lib/editor-html";
 import { stripHtmlTags } from "@/lib/heading";
 import { splitPassageCitation } from "@/lib/passage-citation.mjs";
 import type { EntryResearch, ResearchPassage, ResearchReference } from "@/lib/research-types";
-import { resolveBibliography } from "@/lib/research-bibliography";
+import { resolveBibliography, sortBibliography } from "@/lib/research-bibliography";
 import { matchesResearchSearch, researchReadingHtml } from "@/lib/research-tags";
 import { splitEditorialNote } from "@/lib/body";
 
@@ -40,6 +40,7 @@ export function Field({ label, html, onChange }: {
 }
 
 export function BibliographyImport({ onImported }: { onImported: () => Promise<void> }) {
+  const details = useRef<HTMLDetailsElement>(null);
   const [source, setSource] = useState("");
   const [keyOverrides, setKeyOverrides] = useState<Record<string, string>>({});
   const [keysDirty, setKeysDirty] = useState(false);
@@ -63,9 +64,13 @@ export function BibliographyImport({ onImported }: { onImported: () => Promise<v
         const result = await researchRequest<{ created: number; updated: number }>("", {
           type: "bibliography-import", source, token: preview.token, keyOverrides
         });
+        setSource("");
+        setKeyOverrides({});
+        setKeysDirty(false);
         setPreview(null);
         setStatus(result.created + " new, " + result.updated + " updated.");
-        await onImported();
+        details.current?.removeAttribute("open");
+        await onImported().catch(() => setStatus(result.created + " new, " + result.updated + " updated. Reload to see the changes."));
       } else {
         setPreview(await researchRequest("", { type: "bibliography-import", source, keyOverrides }));
         setKeysDirty(false);
@@ -79,7 +84,8 @@ export function BibliographyImport({ onImported }: { onImported: () => Promise<v
   }
 
   return (
-    <details>
+    <div>
+    <details ref={details}>
       <summary>Import bibliography</summary>
       <div className="rich-editor">
         <p>Paste references separated by a blank line. Repeated-author dashes use the author above. In the preview, you can enter a title or an Author (Year) citation key.</p>
@@ -129,9 +135,10 @@ export function BibliographyImport({ onImported }: { onImported: () => Promise<v
               onClick={() => void run(true)}>Import new and updated records</button>
           </div>
         )}
-        <p role="status">{status}</p>
       </div>
     </details>
+    {status && <p role="status">{status}</p>}
+    </div>
   );
 }
 
@@ -142,7 +149,9 @@ export function EntryResearchPanel({ entryId, body, readOnly = false }: {
 }) {
   const [data, setData] = useState<EntryResearch | null>(null);
   const [catalogue, setCatalogue] = useState<ResearchPassage[] | null>(null);
-  const [resultLimit, setResultLimit] = useState(20);
+  const [picker, setPicker] = useState<"passage" | "reference" | null>(null);
+  const [catalogueLoading, setCatalogueLoading] = useState(false);
+  const [resultLimit, setResultLimit] = useState(8);
   const [query, setQuery] = useState("");
   const [passage, setPassage] = useState<ResearchPassage | null>(null);
   const [reference, setReference] = useState<ResearchReference | null>(null);
@@ -173,11 +182,24 @@ export function EntryResearchPanel({ entryId, body, readOnly = false }: {
     }
   }
 
+  function openPicker(kind: "passage" | "reference") {
+    setPicker(kind);
+    setQuery("");
+    setResultLimit(8);
+    setPassage(null);
+    setReference(null);
+    setStatus("");
+    if (kind === "passage" && !catalogue) void searchPassages();
+  }
+
   async function searchPassages() {
+    setCatalogueLoading(true);
     try {
       setCatalogue(await researchRequest("?catalogue=1"));
     } catch {
       setStatus("Could not load the passage catalogue.");
+    } finally {
+      setCatalogueLoading(false);
     }
   }
 
@@ -204,6 +226,14 @@ export function EntryResearchPanel({ entryId, body, readOnly = false }: {
     !attachedIds.has(item.id) && matchesResearchSearch(query,
       [item.quotation_html, item.translation_html, item.citation_html])
   );
+  const shownReferenceIds = new Set(references.map((index) => data.bibliography[index].id));
+  const referenceMatches = picker === "reference" && query.trim() ? sortBibliography(data.bibliography.filter((item) =>
+    !shownReferenceIds.has(item.id) && matchesResearchSearch(query, [item.citation_key, item.reference_html])
+  )) : [];
+  function changeQuery(value: string) {
+    setQuery(value);
+    setResultLimit(8);
+  }
 
   return (
     <section className="rich-editor research-records" aria-label="Research records">
@@ -222,7 +252,7 @@ export function EntryResearchPanel({ entryId, body, readOnly = false }: {
           </p>
           {!readOnly && (
             <div className="entry-actions">
-              <button type="button" disabled={busy} onClick={() => setPassage(data.passages[index])}>Edit passage [{item.ordinal}]</button>
+              <button type="button" disabled={busy} onClick={() => { setPicker(null); setReference(null); setPassage(data.passages[index]); }}>Edit passage [{item.ordinal}]</button>
               <button type="button" disabled={busy} onClick={() => {
                 if (!window.confirm(`Remove passage [${item.ordinal}] from this entry? The shared passage and any links from other entries will be kept. Check the entry body for references to this number.`)) return;
                 void save({ type: "detach", entryId, passageId: item.id, ordinal: item.ordinal }, "Passage removed from this entry.", () => {
@@ -234,34 +264,42 @@ export function EntryResearchPanel({ entryId, body, readOnly = false }: {
           )}
         </div>
       ))}
-      {!readOnly && <button type="button" onClick={() => void searchPassages()}>Add textual attestation</button>}
-      {catalogue && (
-        <div className="rich-editor">
-          <label>Search shared passages<input value={query} onChange={(event) => {
-            setQuery(event.target.value);
-            setResultLimit(20);
-          }} placeholder="Quotation, translation, or citation" /></label>
-          <p className="muted" role="status">{matches.length} available in the shared catalogue.</p>
-          {matches.slice(0, resultLimit).map((item) => (
-            <button type="button" key={item.id} disabled={busy}
-              onClick={() => void save({ type: "attach", entryId, passageId: item.id }, "Passage attached.")}>
-              {stripHtmlTags(displayHtml(item.quotation_html)) || "Untitled passage"}
-            </button>
-          ))}
-          {matches.length > resultLimit && <button type="button" onClick={() => setResultLimit(resultLimit + 20)}>Show more passages</button>}
-          <button type="button" disabled={busy} onClick={() => setPassage({ id: "", quotation_html: "", translation_html: "", citation_html: "" })}>Create passage</button>
-        </div>
+      {!readOnly && picker !== "passage" && !passage &&
+        <button type="button" disabled={busy} onClick={() => openPicker("passage")}>Add textual attestation</button>}
+      {picker === "passage" && !passage && (
+        <fieldset className="rich-editor" disabled={busy}>
+          <legend>Add textual attestation</legend>
+          <label>Search shared passages<input autoFocus value={query} onChange={(event) => changeQuery(event.target.value)}
+            placeholder="Quotation, translation, citation, or #tag" /></label>
+          {catalogueLoading ? <p role="status">Loading shared passages...</p> : catalogue && query.trim() && (
+            matches.length ? <ul className="research-picker-results">{matches.slice(0, resultLimit).map((item) => (
+              <li key={item.id}>
+                <div><strong>{stripHtmlTags(displayHtml(item.quotation_html)) || "Untitled passage"}</strong><br />
+                  {[item.translation_html, item.citation_html].map((html) => stripHtmlTags(displayHtml(html))).filter(Boolean).join(" · ")}</div>
+                <button type="button" onClick={() => void save(
+                  { type: "attach", entryId, passageId: item.id }, "Passage attached.", () => setPicker(null)
+                )}>Attach</button>
+              </li>
+            ))}</ul> : <p>No unattached passages match.</p>
+          )}
+          {query.trim() && matches.length > resultLimit && <button type="button" onClick={() => setResultLimit(resultLimit + 8)}>Show more passages</button>}
+          <div className="entry-actions">
+            {!catalogueLoading && !catalogue && <button type="button" onClick={() => void searchPassages()}>Retry search</button>}
+            <button type="button" onClick={() => setPassage({ id: "", quotation_html: "", translation_html: "", citation_html: "" })}>Create passage</button>
+            <button type="button" onClick={() => setPicker(null)}>Cancel</button>
+          </div>
+        </fieldset>
       )}
       {passage && (
         <fieldset className="rich-editor" key={passage.id} disabled={busy}>
           <legend>Shared passage record</legend>
-          <p className="muted">Changes affect every entry linked to this passage.</p>
+          <p className="muted">{passage.id ? "Changes affect every entry linked to this passage." : "The new passage will be saved to the library and attached to this entry."}</p>
           {([["Quotation", "quotation_html"], ["Translation", "translation_html"], ["Passage citation", "citation_html"]] as const)
                 .map(([label, field]) => <Field key={field} label={label} html={passage[field]}
               onChange={(html) => setPassage((current) => current && { ...current, [field]: html })} />)}
           <div className="entry-actions">
             <button type="button" disabled={!stripHtmlTags(passage.quotation_html)} onClick={() => void save(
-              { type: "passage", entryId, passage }, "Passage saved.", () => { setPassage(null); setCatalogue(null); }
+              { type: "passage", entryId, passage }, "Passage saved.", () => { setPassage(null); setCatalogue(null); setPicker(null); }
             )}>Save passage</button>
             <button type="button" onClick={() => setPassage(null)}>Cancel</button>
           </div>
@@ -280,36 +318,50 @@ export function EntryResearchPanel({ entryId, body, readOnly = false }: {
       {!readOnly && !references.length && <p className="muted">No matched or manually linked references.</p>}
       {references.map((index) => <p key={data.bibliography[index].id}
         dangerouslySetInnerHTML={{ __html: sanitizePastedHtml(displayHtml(data.bibliography[index].reference_html), true) }} />)}
-      {!readOnly && <details>
-        <summary>Bibliography editor</summary>
-        <label>Bibliography record<select value={reference?.id || ""} disabled={busy}
-          onChange={(event) => setReference(data.bibliography.find(({ id }) => id === event.target.value) ?? null)}>
-          <option value="">Choose a record</option>
-          {data.bibliography.map((item) => <option value={item.id} key={item.id}>
-            {item.citation_key || stripHtmlTags(displayHtml(item.reference_html)).slice(0, 70) || "Untitled reference"}
-          </option>)}
-        </select></label>
-        <button type="button" disabled={busy} onClick={() => setReference({ id: "", citation_key: "", reference_html: "" })}>Create bibliography record</button>
-        {reference && (
+      {!readOnly && picker !== "reference" &&
+        <button type="button" disabled={busy} onClick={() => openPicker("reference")}>Link a bibliography reference</button>}
+      {picker === "reference" && (
+        reference ? (
           <fieldset className="rich-editor" key={reference.id} disabled={busy}>
-            <legend>Shared bibliography record</legend>
-            <label>Citation key<input placeholder="Author (1978)" value={reference.citation_key}
+            <legend>New bibliography record</legend>
+            <label>Citation keys<input placeholder="Author (1978); Alternative (1978)" value={reference.citation_key}
+              maxLength={300}
               onChange={(event) => setReference({ ...reference, citation_key: event.target.value })} /></label>
             <Field label="Reference text" html={reference.reference_html}
               onChange={(reference_html) => setReference((current) => current && { ...current, reference_html })} />
             <div className="entry-actions">
               <button type="button" disabled={!stripHtmlTags(reference.reference_html)} onClick={() => void save(
-                { type: "reference", reference }, "Bibliography record saved.", () => setReference(null)
+                { type: "reference", reference }, "Reference saved to the library.", () => {
+                  changeQuery(reference.citation_key || stripHtmlTags(reference.reference_html).slice(0, 70));
+                  setReference(null);
+                }
               )}>Save bibliography record</button>
-              {reference.id && <button type="button" disabled={data.manualReferences.includes(reference.id)}
-                onClick={() => void save({ type: "reference-link", entryId, referenceId: reference.id }, "Bibliography record linked.")}>
-                Link manually
-              </button>}
               <button type="button" onClick={() => setReference(null)}>Cancel</button>
             </div>
           </fieldset>
-        )}
-      </details>}
+        ) : (
+          <fieldset className="rich-editor" disabled={busy}>
+            <legend>Link a bibliography reference</legend>
+            <p className="muted">Cited references appear automatically when matched. Use this search to link one manually.</p>
+            <label>Search bibliography<input autoFocus value={query} onChange={(event) => changeQuery(event.target.value)}
+              placeholder="Citation key, reference text, or #tag" /></label>
+            {query.trim() && (referenceMatches.length ? <ul className="research-picker-results">
+              {referenceMatches.slice(0, resultLimit).map((item) => <li key={item.id}>
+                <div>{item.citation_key && <><strong>{item.citation_key}</strong><br /></>}
+                  {stripHtmlTags(displayHtml(item.reference_html))}</div>
+                <button type="button" onClick={() => void save(
+                  { type: "reference-link", entryId, referenceId: item.id }, "Bibliography record linked.", () => setPicker(null)
+                )}>Link</button>
+              </li>)}
+            </ul> : <p>No additional references match.</p>)}
+            {referenceMatches.length > resultLimit && <button type="button" onClick={() => setResultLimit(resultLimit + 8)}>Show more references</button>}
+            <div className="entry-actions">
+              <button type="button" onClick={() => setReference({ id: "", citation_key: "", reference_html: "" })}>Create bibliography record</button>
+              <button type="button" onClick={() => setPicker(null)}>Cancel</button>
+            </div>
+          </fieldset>
+        )
+      )}
       <p role="status">{status}</p>
     </section>
   );

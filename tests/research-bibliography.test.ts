@@ -1,6 +1,29 @@
 import { expect, it } from "vitest";
 
-import { resolveBibliography, sortBibliography } from "@/lib/research-bibliography";
+import { bibliographyUsage, resolveBibliography, sortBibliography } from "@/lib/research-bibliography";
+
+it("resolves alternative keys to one record and does not guess when an alias is shared", () => {
+  const record = { citationKey: "Fung (1952), Bodde (1952); Zhuāngzǐ", text: "" };
+  expect(resolveBibliography([record], [], ["Bodde (1952: 41)"])).toEqual([0]);
+  expect(resolveBibliography([record], [], ["Fung (1952)", "Bodde (1952)", "Zhuāngzǐ: 1105"])).toEqual([0]);
+  const ambiguous = [record, { citationKey: "Bodde (1952)", text: "" }];
+  expect(resolveBibliography(ambiguous, [], ["Bodde (1952: 41)"])).toEqual([]);
+  expect(resolveBibliography(ambiguous, [], ["Fung (1952: 41)"])).toEqual([0]);
+});
+
+it("counts manual links, body citations and passage citations before deletion", () => {
+  const data = {
+    bibliography: [{ id: "ref", citation_key: "Graham (1978)", reference_html: "<p>Graham.</p>" }],
+    passages: [{ id: "p", quotation_html: "", translation_html: "", citation_html: "<p>Graham (1978: 403)</p>" }],
+    passageLinks: [{ entry_id: "passage", passage_id: "p" }],
+    referenceLinks: [{ entry_id: "manual", reference_id: "ref" }]
+  };
+  expect(bibliographyUsage(data, [
+    { id: "body", body: "Graham (1978: 44)" },
+    { id: "passage", body: "" },
+    { id: "notes", body: "%% Graham (1978: 50)" }
+  ], "ref")).toEqual(new Set(["manual", "body", "passage"]));
+});
 
 it("sorts bibliography keys alphabetically without treating tones or italics markers as prefixes", () => {
   const records = [
@@ -19,6 +42,13 @@ it("matches title-only keys by locator, ignoring italics markers", () => {
   expect(resolveBibliography(records, [], ["Zhuāngzǐ：1105"])).toEqual([0]);
   expect(resolveBibliography(records, [], ["Zhuāngzǐ", "XūnZhuāngzǐ: 1105", "Zhuāngzǐ: a discussion"])).toEqual([]);
   expect(resolveBibliography([...records, { citationKey: "Zhuāngzǐ", text: "" }], [], ["Zhuāngzǐ: 1105"])).toEqual([]);
+});
+
+it("matches the saved title key with a trailing colon used by Liwu shishi", () => {
+  const records = [{ citationKey: "Zhuāngzǐ:", text: "" }];
+  expect(resolveBibliography(records, [], ["Zhuāngzǐ : 1102.", "*Zhuāngzǐ*:1106"])).toEqual([0]);
+  expect(resolveBibliography(records, [], ["Zhuāngzǐ: a discussion"])).toEqual([]);
+  expect(resolveBibliography([{ citationKey: "*Zhuāngzǐ*：", text: "" }], [], ["Zhuāngzǐ:1106"])).toEqual([0]);
 });
 
 it("matches a full Chinese author name against a surname key using the bibliography text", () => {

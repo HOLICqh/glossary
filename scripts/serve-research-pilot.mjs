@@ -77,6 +77,12 @@ const server = createServer(async (request, response) => {
         where ep.entry_id = any($1::uuid[]) order by ep.entry_id, ep.ordinal`, [ids]);
       return send(response, 200, rows);
     }
+    if (request.method === "POST" && url.pathname === "/passages") {
+      const { quotation_html, translation_html, citation_html } = await readJson(request);
+      await db.query("insert into glossary_passages (quotation_html, translation_html, citation_html) values ($1, $2, $3)",
+        [quotation_html, translation_html, citation_html]);
+      return send(response, 200, { ok: true });
+    }
     if (request.method === "GET" && url.pathname === "/passages") {
       const { rows } = await db.query("select * from glossary_passages order by id");
       return send(response, 200, rows);
@@ -104,6 +110,19 @@ const server = createServer(async (request, response) => {
         if (error.code !== "23503") throw error;
       }
       return send(response, 409, { error: "This passage is still attached to an entry and cannot be deleted." });
+    }
+    if (request.method === "POST" && url.pathname === "/unused-reference") {
+      const { id, citation_key, reference_html } = await readJson(request);
+      try {
+        const { affectedRows } = await db.query(
+          "delete from glossary_bibliography where id = $1 and citation_key = $2 and reference_html = $3",
+          [id, citation_key, reference_html]);
+        return affectedRows ? send(response, 200, { ok: true })
+          : send(response, 409, { error: "This reference changed or no longer exists. Reopen it before trying again." });
+      } catch (error) {
+        if (error.code !== "23503") throw error;
+        return send(response, 409, { error: "This reference is still linked to an entry." });
+      }
     }
     if (request.method === "GET" && url.pathname === "/bibliography") {
       const { rows } = await db.query("select * from glossary_bibliography order by citation_key, id");
