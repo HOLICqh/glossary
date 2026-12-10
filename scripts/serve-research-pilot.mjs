@@ -58,13 +58,26 @@ const server = createServer(async (request, response) => {
     if (request.method === "GET" && url.pathname === "/entry") {
       const id = url.searchParams.get("id");
       const { rows: [entry] } = await db.query("select heading_rich_text, body_rich_text from glossary_entries where id = $1", [id]);
-      if (!entry) return send(response, 404, { error: "Entry not found." });
+      if (!entry && url.searchParams.get("allowEmpty") !== "1") {
+        return send(response, 404, { error: "Entry not found." });
+      }
       const { rows: passages } = await db.query(`
         select p.*, ep.ordinal, (select count(*)::int from glossary_entry_passages where passage_id = p.id) as uses
         from glossary_entry_passages ep join glossary_passages p on p.id = ep.passage_id
         where ep.entry_id = $1 order by ep.ordinal`, [id]);
       const { rows: links } = await db.query("select reference_id from glossary_entry_references where entry_id = $1", [id]);
       return send(response, 200, { ...entry, passages, manualReferences: links.map(({ reference_id }) => reference_id) });
+    }
+    if (request.method === "POST" && url.pathname === "/register-entry") {
+      const { id, headword_pinyin, headword_characters, sort_key, heading_rich_text, body_rich_text } = await readJson(request);
+      await db.query(`
+        insert into glossary_entries (
+          id, headword_pinyin, headword_characters, sort_key, heading_rich_text, body_rich_text,
+          english_gloss_or_translation, entry_type, status
+        ) values ($1, $2, $3, $4, $5, $6, '', 'text', 'draft')
+        on conflict (id) do nothing
+      `, [id, headword_pinyin, headword_characters, sort_key, heading_rich_text, body_rich_text]);
+      return send(response, 200, { ok: true });
     }
     if (request.method === "POST" && url.pathname === "/export-passages") {
       const { ids } = await readJson(request);

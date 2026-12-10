@@ -8,7 +8,7 @@ import { bibliographyUsage } from "@/lib/research-bibliography";
 import {
   attachResearchPassage, detachResearchPassage, getEntryResearch, getPassageCatalogue, linkResearchReference,
   deleteUnusedPassage, deleteUnusedReference, getResearchCitationBodies, getResearchLibrary, importResearchBibliography, localPilot,
-  researchEnabled, saveLibraryPassage, saveResearchPassage, saveResearchReference, updateResearchTags
+  registerPilotResearchEntry, researchEnabled, saveLibraryPassage, saveResearchPassage, saveResearchReference, updateResearchTags
 } from "@/lib/research-store";
 
 const id = z.string().uuid();
@@ -80,6 +80,11 @@ export async function POST(request: Request) {
   const input = action.safeParse(await request.json().catch(() => null));
   if (!input.success) return new Response(null, { status: 400 });
   const data = input.data;
+  if ((data.type === "attach" || data.type === "reference-link" || (data.type === "passage" && !data.passage.id)) && localPilot()) {
+    const entry = await getRepository().getById(data.entryId);
+    if (!entry) return new Response(null, { status: 404 });
+    await registerPilotResearchEntry(entry);
+  }
   if (data.type === "research-tags") {
     try {
       return await updateResearchTags(data.kind, data.ids, data.operation, data.tag);

@@ -5,6 +5,7 @@ import { planBibliographyImport } from "@/lib/bibliography-import.mjs";
 import { editResearchTag } from "@/lib/research-tag-edit";
 import { getSupabaseAdmin } from "@/lib/supabase-server";
 import type { AttachedPassage, EntryResearch, ResearchLibraryData, ResearchPassage, ResearchReference } from "@/lib/research-types";
+import type { GlossaryEntry } from "@/lib/types";
 
 export const localPilot = () => process.env.NODE_ENV === "development" &&
   process.env.GLOSSARY_RESEARCH_LOCAL_PILOT === "true" && !env.supabaseUrl;
@@ -88,7 +89,7 @@ async function getBibliographyCatalogue(): Promise<ResearchReference[]> {
 export async function getEntryResearch(id: string): Promise<EntryResearch> {
   if (localPilot()) {
     const [entry, bibliography] = await Promise.all([
-      pilot<{ passages: AttachedPassage[]; manualReferences: string[] }>("/entry?id=" + id),
+      pilot<{ passages: AttachedPassage[]; manualReferences: string[] }>("/entry?id=" + id + "&allowEmpty=1"),
       pilot<ResearchReference[]>("/bibliography")
     ]);
     return { passages: entry.passages, bibliography, manualReferences: entry.manualReferences };
@@ -105,6 +106,17 @@ export async function getEntryResearch(id: string): Promise<EntryResearch> {
     bibliography: bibliography.sort((a, b) => a.citation_key.localeCompare(b.citation_key)),
     manualReferences: checked(links).map(({ reference_id }) => reference_id)
   };
+}
+
+export async function registerPilotResearchEntry(entry: GlossaryEntry): Promise<void> {
+  await pilot("/register-entry", "POST", {
+    id: entry.id,
+    headword_pinyin: entry.headword_pinyin,
+    headword_characters: entry.headword_characters,
+    sort_key: entry.sort_key,
+    heading_rich_text: entry.heading_rich_text,
+    body_rich_text: entry.body_rich_text
+  });
 }
 
 export async function getPassageCatalogue(): Promise<ResearchPassage[]> {
