@@ -46,7 +46,14 @@ const action = z.discriminatedUnion("type", [
   z.object({ type: z.literal("reference-unlink"), entryId: id, referenceId: id }),
   z.object({
     type: z.literal("bibliography-import"), source: html.min(1), token: z.string().length(64).optional(),
-    keyOverrides: z.record(z.string().regex(/^[1-9]\d*$/), z.string().max(300)).optional()
+    keyOverrides: z.record(z.string().regex(/^[1-9]\d*$/), z.string().max(300)).optional(),
+    decisions: z.object({
+      references: z.record(z.string().regex(/^[1-9]\d*$/), html).optional(),
+      updates: z.record(z.string().regex(/^[1-9]\d*$/), z.string().regex(/^[\da-f]{64}$/)).optional(),
+      keep: z.record(z.string().regex(/^[1-9]\d*$/), z.string().regex(/^[\da-f]{64}$/)).optional(),
+      editions: z.record(z.string().regex(/^[1-9]\d*$/), z.string().regex(/^[\da-f]{64}$/)).optional(),
+      skip: z.array(z.number().int().positive()).max(5000).optional()
+    }).optional()
   })
 ]);
 
@@ -123,7 +130,7 @@ export async function POST(request: Request) {
   }
   if (data.type === "bibliography-import") {
     try {
-      return await importResearchBibliography(data.source, data.token, data.keyOverrides);
+      return await importResearchBibliography(data.source, data.token, data.keyOverrides, data.decisions);
     } catch {
       return Response.json({ error: "Could not import bibliography. No batch was confirmed." }, { status: 503 });
     }

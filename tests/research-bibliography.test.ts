@@ -36,6 +36,15 @@ it("sorts bibliography keys alphabetically without treating tones or italics mar
   expect(records[0].id).toBe("z");
 });
 
+it("keeps provisional editions beside the original, including legacy prefix keys", () => {
+  const records = [
+    ["second", "Graham (1978) [2]%"], ["other", "Graham (1979)"],
+    ["first", "Graham (1978)%"], ["legacy", "%Hansen (1983)"], ["original", "Graham (1978)"],
+    ["hansen", "Hansen (1983)"]
+  ].map(([id, citation_key]) => ({ id, citation_key, reference_html: "" }));
+  expect(sortBibliography(records).map(({ id }) => id)).toEqual(["original", "first", "second", "other", "hansen", "legacy"]);
+});
+
 it("matches title-only keys by locator, ignoring italics markers", () => {
   const records = [{ citationKey: " Zhuāngzǐ* ", text: "" }];
   expect(resolveBibliography(records, [], ["*Zhuāngzǐ*: 1105"])).toEqual([0]);

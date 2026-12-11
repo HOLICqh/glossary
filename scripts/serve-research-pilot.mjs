@@ -4,7 +4,8 @@ import { realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { planBibliographyImport } from "../lib/bibliography-import.mjs";
+import { bibliographyImportChanges, planBibliographyImport } from "../lib/bibliography-import.mjs";
+import { importTimestampTag } from "../lib/import-timestamp.mjs";
 
 const [database, runtime] = process.argv.slice(2);
 if (!database || !runtime) throw new Error("Usage: node scripts/serve-research-pilot.mjs PILOT_DATABASE PGLITE_DIST");
@@ -169,7 +170,7 @@ const server = createServer(async (request, response) => {
       return send(response, 200, rows);
     }
     if (request.method === "POST" && url.pathname === "/bibliography-import") {
-      const { source, token, keyOverrides = {} } = await readJson(request);
+      const { source, token, keyOverrides = {}, decisions = {} } = await readJson(request);
       if (typeof source !== "string" || !source.trim() || source.length > 100_000) {
         return send(response, 400, { error: "Paste between 1 and 100,000 characters." });
       }
@@ -179,24 +180,24 @@ const server = createServer(async (request, response) => {
       }
       const result = await db.transaction(async (tx) => {
         const { rows } = await tx.query("select * from glossary_bibliography order by id");
-        const plan = planBibliographyImport(source, rows, keyOverrides);
-        const previewToken = createHash("sha256").update(JSON.stringify([source, Object.entries(keyOverrides).sort(), rows])).digest("hex");
+        const plan = planBibliographyImport(source, rows, keyOverrides, decisions);
+        const previewToken = createHash("sha256").update(JSON.stringify([source, Object.entries(keyOverrides).sort(), decisions, rows])).digest("hex");
         if (token === undefined) return { status: 200, data: { plan, token: previewToken } };
         if (token !== previewToken) {
           return { status: 409, data: { error: "The bibliography changed after preview. Preview the import again." } };
         }
-        let created = 0;
-        let updated = 0;
-        for (const item of plan) {
-          if (item.status === "new") {
-            await tx.query("insert into glossary_bibliography (citation_key, reference_html) values ($1, $2)", [item.key, item.html]);
-            created++;
-          } else if (item.status === "update") {
-            await tx.query("update glossary_bibliography set reference_html = $2 where id = $1", [item.id, item.html]);
-            updated++;
+        if (plan.some(({ status }) => status === "review")) {
+          return { status: 409, data: { error: "Resolve or skip all flagged references before importing." } };
+        }
+        const { changes, result } = bibliographyImportChanges(plan, rows, importTimestampTag());
+        for (const item of changes) {
+          if (item.id === null) {
+            await tx.query("insert into glossary_bibliography (citation_key, reference_html) values ($1, $2)", [item.citation_key, item.reference_html]);
+          } else {
+            await tx.query("update glossary_bibliography set reference_html = $2 where id = $1", [item.id, item.reference_html]);
           }
         }
-        return { status: 200, data: { created, updated } };
+        return { status: 200, data: result };
       });
       return send(response, result.status, result.data);
     }

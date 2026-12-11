@@ -29,11 +29,15 @@ const bibliographyOrder = new Intl.Collator("en", { sensitivity: "base", ignoreP
 
 export function sortBibliography(references: ResearchReference[]): ResearchReference[] {
   return references
-    .map((reference) => ({
-      reference,
-      key: splitCitationKeys(reference.citation_key)[0] || stripHtmlTags(researchReadingHtml(reference.reference_html))
-    }))
-    .sort((a, b) => bibliographyOrder.compare(a.key, b.key) || a.reference.id.localeCompare(b.reference.id))
+    .map((reference) => {
+      const key = splitCitationKeys(reference.citation_key)[0] || stripHtmlTags(researchReadingHtml(reference.reference_html));
+      const suffix = /(?: \[(\d+)\])?%$/.exec(key);
+      const provisional = suffix ? Number(suffix[1] ?? 1) : Number(key.startsWith("%"));
+      const base = suffix ? key.slice(0, suffix.index) : key.replace(/^%/, "");
+      return { reference, base, provisional };
+    })
+    .sort((a, b) => bibliographyOrder.compare(a.base, b.base) || a.provisional - b.provisional ||
+      a.reference.id.localeCompare(b.reference.id))
     .map(({ reference }) => reference);
 }
 

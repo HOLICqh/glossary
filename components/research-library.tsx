@@ -25,11 +25,11 @@ export function ResearchLibrary({ tab, allowSharedPassageDeletion = false }: {
   const [editing, setEditing] = useState(true);
   const [query, setQuery] = useState("");
   const [detailQuery, setDetailQuery] = useState("");
-  const [limit, setLimit] = useState(20);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [tagEditor, setTagEditor] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [tagInput, setTagInput] = useState("");
   const [stripTagsOnExport, setStripTagsOnExport] = useState(true);
   const exportMenu = useRef<HTMLDetailsElement>(null);
@@ -177,8 +177,11 @@ export function ResearchLibrary({ tab, allowSharedPassageDeletion = false }: {
     <form className="search-bar" onSubmit={(event) => {
       event.preventDefault();
       if (busy || (current && !backToList())) return;
+      if (importing) {
+        if (!window.confirm("Cancel the bibliography import and return to search results?")) return;
+        setImporting(false);
+      }
       if (current) setQuery(detailQuery);
-      setLimit(20);
       setSelectedIds(new Set());
     }}>
       <input aria-label={`Search ${tab}`} value={current ? detailQuery : query}
@@ -189,11 +192,20 @@ export function ResearchLibrary({ tab, allowSharedPassageDeletion = false }: {
             return;
           }
           setQuery(event.target.value);
-          setLimit(20);
           setSelectedIds(new Set());
         }} />
       <button type="submit" disabled={busy}>Search</button>
     </form>
+  );
+
+  if (importing) return (
+    <AppShell editor workspace={workspace} headerControls={search}>
+      <BibliographyImport onCancel={() => setImporting(false)} onImported={async (summary) => {
+        setImporting(false);
+        setMessage(summary);
+        await load().catch(() => setMessage(summary + " Reload to see the changes."));
+      }} />
+    </AppShell>
   );
 
   return (
@@ -217,10 +229,9 @@ export function ResearchLibrary({ tab, allowSharedPassageDeletion = false }: {
                     onClick={() => showRecord({ id: "", citation_key: "", reference_html: "" })}>+</button>}
                 <button className="list-icon-button" type="button" title="Manage tags" aria-label="Manage tags"
                   aria-pressed={tagEditor} disabled={busy || !selected.length} onClick={() => setTagEditor(!tagEditor)}>#</button>
-                {tab === "bibliography" && <BibliographyImport onImported={async (summary) => {
-                  setMessage(summary);
-                  await load().catch(() => setMessage(summary + " Reload to see the changes."));
-                }} />}
+                {tab === "bibliography" && <button type="button" className="list-icon-button"
+                  title="Import bibliography" aria-label="Import bibliography" disabled={busy}
+                  onClick={() => setImporting(true)}>⤒</button>}
                 {tab === "bibliography" && <details className="file-menu" ref={exportMenu}>
                   <summary className={`list-icon-button${busy || !selected.length ? " list-icon-button-disabled" : ""}`}
                     aria-label="Export current selection" title="Export current selection" aria-disabled={busy || !selected.length}
@@ -265,10 +276,12 @@ export function ResearchLibrary({ tab, allowSharedPassageDeletion = false }: {
           {message && <p className="list-status muted" role="status">{message}</p>}
           {!passage && !reference && (
             <ul className="entry-preview-list research-library-results">
-              {results.slice(0, limit).map((item) => (
+              {results.map((item) => (
                 <li className="entry-preview-row" key={item.id}>
                   <div className="entry-select">{selectionCheckbox(item.id)}</div>
-                  <button className="panel entry-preview-card research-result-card" type="button" disabled={busy}
+                  <button className={"panel entry-preview-card research-result-card" +
+                    ("reference_html" in item && researchTags([item.reference_html]).includes("#bib-review") ? " placeholder-entry" : "")}
+                    type="button" disabled={busy}
                     onClick={() => showRecord(item)}>
                     {"quotation_html" in item ? (
                       <span className="entry-preview-body">{stripHtmlTags(researchReadingHtml(item.quotation_html)) || "Untitled passage"}</span>
@@ -282,7 +295,6 @@ export function ResearchLibrary({ tab, allowSharedPassageDeletion = false }: {
             </ul>
           )}
           {!passage && !reference && count === 0 && <p>No matching records.</p>}
-          {!passage && !reference && count > limit && <button type="button" onClick={() => setLimit(limit + 20)}>Show more</button>}
           {current && (
             <section className="panel entry-workspace" aria-label={passage ? "Shared passage" : "Bibliography record"}>
               <div className="workspace-bar">

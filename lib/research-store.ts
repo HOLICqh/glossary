@@ -1,7 +1,8 @@
 import { env } from "@/lib/env";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { planBibliographyImport } from "@/lib/bibliography-import.mjs";
+import { bibliographyImportChanges, planBibliographyImport, type BibliographyImportDecisions } from "@/lib/bibliography-import.mjs";
+import { importTimestampTag } from "@/lib/import-timestamp.mjs";
 import { editResearchTag } from "@/lib/research-tag-edit";
 import { getSupabaseAdmin } from "@/lib/supabase-server";
 import type { AttachedPassage, EntryResearch, ResearchLibraryData, ResearchPassage, ResearchReference } from "@/lib/research-types";
@@ -25,34 +26,33 @@ export function sharedPassageDeletionEnabled(): boolean {
 }
 
 export async function importResearchBibliography(
-  source: string, token?: string, keyOverrides: Record<string, string> = {}
+  source: string, token?: string, keyOverrides: Record<string, string> = {}, decisions: BibliographyImportDecisions = {}
 ): Promise<Response> {
   if (!source.trim()) return Response.json({ error: "Paste at least one reference." }, { status: 400 });
   if (localPilot()) {
     return fetch(pilotOrigin() + "/bibliography-import", {
       method: "POST",
       headers: { Origin: "http://localhost:3000", "Content-Type": "application/json" },
-      body: JSON.stringify({ source, token, keyOverrides })
+      body: JSON.stringify({ source, token, keyOverrides, decisions })
     });
   }
   const db = getSupabaseAdmin();
   const catalogue = await getBibliographyCatalogue();
   const previewToken = createHash("sha256")
-    .update(JSON.stringify([source, Object.entries(keyOverrides).sort(), catalogue])).digest("hex");
+    .update(JSON.stringify([source, Object.entries(keyOverrides).sort(), decisions, catalogue])).digest("hex");
   const conflict = () => Response.json({ error: "The bibliography changed after preview. Preview the import again." }, { status: 409 });
   if (token !== undefined && token !== previewToken) return conflict();
-  const plan = planBibliographyImport(source, catalogue, keyOverrides);
+  const plan = planBibliographyImport(source, catalogue, keyOverrides, decisions);
   if (token === undefined) return Response.json({ plan, token: previewToken });
-  const changes = plan.flatMap((item) => {
-    if (item.status !== "new" && item.status !== "update") return [];
-    const existing = item.id ? catalogue.find(({ id }) => id === item.id) : undefined;
-    return [{ id: existing?.id ?? null, citation_key: existing?.citation_key ?? item.key, reference_html: item.html }];
-  });
+  if (plan.some(({ status }) => status === "review")) {
+    return Response.json({ error: "Resolve or skip all flagged references before importing." }, { status: 409 });
+  }
+  const { changes, result } = bibliographyImportChanges(plan, catalogue, importTimestampTag());
   const { data, error } = await db.rpc("apply_glossary_bibliography_import", {
     expected_catalogue: catalogue, changes
   });
   if (error) throw new Error(error.message);
-  return data === null ? conflict() : Response.json(data);
+  return data === null ? conflict() : Response.json(result);
 }
 
 export async function migratedPassageCount(entryId: string): Promise<number | undefined> {

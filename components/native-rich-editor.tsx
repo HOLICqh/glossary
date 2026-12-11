@@ -30,10 +30,13 @@ export const NativeRichEditor = forwardRef<
     initialHtml: string;
     placeholder?: string;
     singleLine?: boolean;
+    ariaLabel?: string;
+    disabled?: boolean;
+    formatPastedHtml?: (html: string) => string;
     onDirty?: () => void;
   }
 >(function NativeRichEditor(
-  { className, initialHtml, placeholder, singleLine = false, onDirty },
+  { className, initialHtml, placeholder, singleLine = false, ariaLabel, disabled, formatPastedHtml, onDirty },
   ref
 ) {
   const editorRef = useRef<HTMLDivElement>(null);
@@ -215,7 +218,11 @@ export const NativeRichEditor = forwardRef<
     <div
       ref={editorRef}
       className={className}
-      contentEditable
+      contentEditable={!disabled}
+      role={ariaLabel ? "textbox" : undefined}
+      aria-label={ariaLabel}
+      aria-multiline={ariaLabel ? !singleLine : undefined}
+      aria-disabled={disabled}
       suppressContentEditableWarning
       spellCheck={false}
       autoCorrect="on"
@@ -268,7 +275,7 @@ export const NativeRichEditor = forwardRef<
         const html = event.clipboardData.getData("text/html");
         const text = event.clipboardData.getData("text/plain");
         const sanitized = html
-          ? sanitizePastedHtml(html, singleLine)
+          ? (formatPastedHtml?.(html) || sanitizePastedHtml(html, singleLine))
           : sanitizePastedText(text, singleLine);
         if (sanitized) {
           insertHtmlAtSelection(sanitized);

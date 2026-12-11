@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { NativeRichEditor, type NativeRichEditorHandle } from "@/components/native-rich-editor";
-import { formattedBibliographyPaste } from "@/lib/bibliography-clipboard";
+import { bibliographyEditorText, bibliographyPasteHtml } from "@/lib/bibliography-clipboard";
+import type { BibliographyImportRow } from "@/lib/bibliography-import.mjs";
 import { sanitizePastedHtml } from "@/lib/editor-html";
 import { headingItalicRuns, stripHtmlTags } from "@/lib/heading";
 import { splitPassageCitation } from "@/lib/passage-citation.mjs";
@@ -126,108 +127,235 @@ export function Field({ label, html, onChange, hotlinks = false, pinyin = true }
   );
 }
 
-export function BibliographyImport({ onImported }: { onImported: (summary: string) => Promise<void> }) {
-  const details = useRef<HTMLDetailsElement>(null);
+type ImportPreview = { token: string; plan: BibliographyImportRow[] };
+type ImportEdits = {
+  keys: Record<string, string>;
+  references: Record<string, string>;
+  updates: Record<string, string>;
+  keep: Record<string, string>;
+  editions: Record<string, string>;
+  skip: number[];
+};
+
+function ImportRichText({ label, html, onChange, busy }: {
+  label: string; html: string; onChange: (html: string) => void; busy: boolean;
+}) {
+  const editor = useRef<NativeRichEditorHandle>(null);
+  return <div className="bibliography-import-field">
+    <div>{label}</div>
+    <NativeRichEditor ref={editor} className="editor-surface" ariaLabel={label}
+      placeholder={label} disabled={busy} formatPastedHtml={bibliographyPasteHtml} initialHtml={html}
+      onDirty={() => onChange(editor.current?.getHtml() ?? "")} />
+  </div>;
+}
+
+export function BibliographyImport({ onImported, onCancel }: {
+  onImported: (summary: string) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [sourceHtml, setSourceHtml] = useState("");
   const [source, setSource] = useState("");
-  const [keyOverrides, setKeyOverrides] = useState<Record<string, string>>({});
-  const [keysDirty, setKeysDirty] = useState(false);
-  const [preview, setPreview] = useState<{
-    token: string;
-    plan: { number: number; key: string; html: string; inferred: boolean; status: string; previous?: string; reason?: string }[];
-  } | null>(null);
+  const [referenceHtml, setReferenceHtml] = useState<Record<number, string>>({});
+  const [edits, setEdits] = useState<ImportEdits>({ keys: {}, references: {}, updates: {}, keep: {}, editions: {}, skip: [] });
+  const [dirty, setDirty] = useState(false);
+  const [uncheckedRows, setUncheckedRows] = useState<number[]>([]);
+  const [checkedRow, setCheckedRow] = useState<number | null>(null);
+  const [collapsed, setCollapsed] = useState<number[]>([]);
+  const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
 
-  function editKey(number: number, key: string) {
-    setKeyOverrides((keys) => ({ ...keys, [number]: key }));
-    setKeysDirty(true);
-  }
-
-  async function run(apply: boolean) {
+  async function run(apply = false, next = edits, checkRow: number | null = null) {
     setBusy(true);
     setStatus("");
+    setCheckedRow(null);
     try {
+      const action = {
+        type: "bibliography-import", source, keyOverrides: next.keys,
+        decisions: { references: next.references, updates: next.updates, skip: next.skip,
+          ...(Object.keys(next.keep).length ? { keep: next.keep } : {}),
+          ...(Object.keys(next.editions).length ? { editions: next.editions } : {}) }
+      };
       if (apply && preview) {
-        const result = await researchRequest<{ created: number; updated: number }>("", {
-          type: "bibliography-import", source, token: preview.token, keyOverrides
-        });
-        setSource("");
-        setKeyOverrides({});
-        setKeysDirty(false);
-        setPreview(null);
-        details.current?.removeAttribute("open");
-        await onImported(result.created + " new, " + result.updated + " updated.");
+        const result = await researchRequest<{ created: number; updated: number; tagged?: number; markedForReview?: number; tag?: string }>("", { ...action, token: preview.token });
+        const counts = [result.created + " new", result.updated + " updated"];
+        if (result.tagged) counts.push(result.tagged + " unchanged included");
+        const review = result.markedForReview
+          ? ` ${result.markedForReview} marked for review. Search for #bib-review to find them.` : "";
+        await onImported(counts.join(", ") + "." + (result.tag ? " Batch: " + result.tag + "." : "") + review);
       } else {
-        setPreview(await researchRequest("", { type: "bibliography-import", source, keyOverrides }));
-        setKeysDirty(false);
+        const nextPreview = await researchRequest<ImportPreview>("", action);
+        setPreview(nextPreview);
+        const checked = nextPreview.plan.find(({ number }) => number === checkRow);
+        if (checked && (checked.status === "new" || checked.status === "update")) {
+          setCollapsed((rows) => rows.includes(checked.number) ? rows : [...rows, checked.number]);
+        }
+        setDirty(false);
+        setUncheckedRows([]);
+        setCheckedRow(checkRow);
       }
     } catch (error) {
-      setPreview(null);
+      setDirty(true);
       setStatus(error instanceof Error ? error.message : "Bibliography import failed.");
     } finally {
       setBusy(false);
     }
   }
 
+  function editRow(number: number, field: "keys" | "references", value: string) {
+    const updates = { ...edits.updates };
+    const keep = { ...edits.keep };
+    delete updates[number];
+    delete keep[number];
+    setEdits({ ...edits, updates, keep, [field]: { ...edits[field], [number]: value } });
+    setUncheckedRows((rows) => rows.includes(number) ? rows : [...rows, number]);
+    setCheckedRow(null);
+    setDirty(true);
+  }
+
+  function resolveRow(number: number, decision: "skip" | "restore" | "update" | "keep" | "editions", fingerprint?: string) {
+    const updates = { ...edits.updates };
+    const keep = { ...edits.keep };
+    const editions = { ...edits.editions };
+    delete updates[number];
+    delete keep[number];
+    delete editions[number];
+    if (decision === "update" && fingerprint) updates[number] = fingerprint;
+    if (decision === "keep" && fingerprint) keep[number] = fingerprint;
+    if (decision === "editions" && fingerprint) editions[number] = fingerprint;
+    const skip = decision === "skip" ? [...edits.skip, number] : edits.skip.filter((item) => item !== number);
+    const keys = { ...edits.keys };
+    if (decision === "editions") delete keys[number];
+    const next = { ...edits, keys, updates, keep, editions, skip };
+    setEdits(next);
+    setDirty(true);
+    void run(false, next, decision === "editions" ? number : null);
+  }
+
+  function resetReview() {
+    setPreview(null);
+    setEdits({ keys: {}, references: {}, updates: {}, keep: {}, editions: {}, skip: [] });
+    setReferenceHtml({});
+    setCollapsed([]);
+    setUncheckedRows([]);
+    setCheckedRow(null);
+    setDirty(false);
+    setStatus("");
+  }
+
+  const suggestions = preview?.plan.filter(({ inferred, status, number }) =>
+    inferred && status === "new" && !edits.editions[number] && !collapsed.includes(number)) ?? [];
+  const needsReview = preview?.plan.some(({ status }) => status === "review");
+  const importable = preview?.plan.some(({ status }) => status === "new" || status === "update" || status === "unchanged");
+
   return (
-    <details className="file-menu" ref={details}>
-      <summary aria-label="Import bibliography" title="Import bibliography">⤒</summary>
-      <div className="file-menu-panel bibliography-import-panel rich-editor">
-        <div className="file-menu-header">
-          <strong>Import bibliography</strong>
-          <button type="button" className="file-menu-close" aria-label="Close import dialog"
-            disabled={busy} onClick={() => details.current?.removeAttribute("open")}>×</button>
-        </div>
-        <p>Paste references separated by a blank line. Repeated-author dashes use the author above. In the preview, you can enter a title or an Author (Year) citation key.</p>
-        <label>Bibliography to import
-          <textarea rows={8} maxLength={100_000} value={source} disabled={busy}
-            onPaste={(event) => {
-              const formatted = formattedBibliographyPaste(event.clipboardData.getData("text/html"));
-              if (!formatted) return;
-              event.preventDefault();
-              const { selectionStart, selectionEnd } = event.currentTarget;
-              setSource((source.slice(0, selectionStart) + formatted + source.slice(selectionEnd)).slice(0, 100_000));
-              setPreview(null);
-              setKeyOverrides({});
-              setStatus("");
-            }}
-            onChange={(event) => {
-            setSource(event.target.value);
-            setPreview(null);
-            setKeyOverrides({});
-            setStatus("");
-          }} />
-        </label>
-        {!preview && <button type="button" disabled={busy || !source.trim()} onClick={() => void run(false)}>Preview bibliography import</button>}
-        {preview && (
-          <div>
-            <h3>Import preview</h3>
-            <ol>
-              {preview.plan.map((item) => (
-                <li key={item.number}>
-                  <strong>{{ new: "New", update: "Update existing record", unchanged: "Unchanged", review: "Needs review" }[item.status]}</strong>
-                  <label>Citation key for reference {item.number}
-                    <input value={keyOverrides[item.number] ?? item.key} maxLength={300} disabled={busy}
-                      onChange={(event) => editKey(item.number, event.target.value)} />
-                  </label>
-                  {item.inferred && keyOverrides[item.number] === undefined && (
-                    <button type="button" disabled={busy} onClick={() => editKey(item.number, item.key)}>Use suggested key</button>
-                  )}
-                  {item.previous && <p>Current reference: {item.previous}</p>}
-                  <div dangerouslySetInnerHTML={{ __html: item.html }} />
-                  {item.reason && <p>{item.reason}</p>}
-                </li>
-              ))}
-            </ol>
-            {keysDirty && <p>Refresh the preview to check your key changes before importing.</p>}
-            {keysDirty && <button type="button" disabled={busy} onClick={() => void run(false)}>Refresh preview</button>}
-            <button type="button" disabled={busy || keysDirty || !preview.plan.some(({ status }) => status === "new" || status === "update")}
-              onClick={() => void run(true)}>Import new and updated records</button>
-          </div>
-        )}
-        {status && <p role="status">{status}</p>}
+    <section className="panel rich-editor bibliography-import-workspace" aria-label="Import bibliography">
+      <div className="file-menu-header">
+        <h1>Import bibliography</h1>
+        <button type="button" disabled={busy} onClick={() => {
+          if (!source.trim() || window.confirm("Cancel this import? Nothing has been imported yet.")) onCancel();
+        }}>Cancel import</button>
       </div>
-    </details>
+      {!preview ? (
+        <>
+          <p>Paste one reference per paragraph. Repeated-author dashes use the author above.</p>
+          <ImportRichText label="Paste bibliography to import" html={sourceHtml} busy={busy} onChange={(html) => {
+            setSourceHtml(html);
+            setSource(bibliographyEditorText(html));
+          }} />
+          {source.length > 100_000 && <p role="status">Use a batch of at most 100,000 characters.</p>}
+          <button type="button" disabled={busy || !source.trim() || source.length > 100_000}
+            onClick={() => void run()}>Scan references</button>
+        </>
+      ) : (
+        <>
+          <div className="entry-actions">
+            <button type="button" disabled={busy || dirty || !suggestions.length}
+              onClick={() => setCollapsed([...collapsed, ...suggestions.map(({ number }) => number)])}>Accept all suggested keys</button>
+            <button type="button" disabled={busy} onClick={() => {
+              if (window.confirm("Return to the pasted text and discard the review decisions?")) resetReview();
+            }}>Back to pasted text</button>
+          </div>
+          <ol className="bibliography-import-review">
+            {preview.plan.map((item) => {
+              const key = edits.keys[item.number] ?? item.key;
+              if (item.status === "skipped" || item.status === "unchanged") return (
+                <li key={item.number}>
+                  <strong>{key || `Reference ${item.number}`}</strong>{" · "}{item.status === "skipped" ? "Skipped" : "Unchanged"}
+                  {checkedRow === item.number && item.status === "unchanged" &&
+                    <span role="status"> · Checked: already in the bibliography.</span>}
+                  {item.status === "skipped" && <button type="button" disabled={busy}
+                    onClick={() => resolveRow(item.number, "restore")}>Restore</button>}
+                  {item.status === "unchanged" && edits.keep[item.number] && <button type="button" disabled={busy}
+                    onClick={() => resolveRow(item.number, "restore")}>Review again</button>}
+                </li>
+              );
+              const keepingBoth = Boolean(edits.editions[item.number]);
+              if ((item.status === "new" || item.status === "update") && collapsed.includes(item.number)) return (
+                <li key={item.number}><button type="button" disabled={busy}
+                  onClick={() => setCollapsed(collapsed.filter((number) => number !== item.number))}>{key}</button>
+                  {item.editionOf && <span className="muted"> · Marked for review</span>}
+                </li>
+              );
+              return (
+                <li key={item.number}>
+                  <fieldset disabled={busy}>
+                    <legend>{uncheckedRows.includes(item.number) ? "Edits not checked" : keepingBoth ? "Keep both editions" :
+                      { new: "New reference", update: "Update approved", review: "Needs review" }[item.status]}</legend>
+                    <div className={item.clash ? "bibliography-import-comparison" : undefined}>
+                      <div>
+                        <label>Citation key for reference {item.number}
+                          <input value={key} maxLength={300} onChange={(event) => editRow(item.number, "keys", event.target.value)} />
+                        </label>
+                        <ImportRichText label={`Incoming reference ${item.number}`}
+                          html={referenceHtml[item.number] ?? sanitizePastedHtml(item.html ?? "")} busy={busy}
+                          onChange={(html) => {
+                            const marked = bibliographyEditorText(html).normalize("NFC").replace(/\s+/g, " ").trim();
+                            if (marked === (edits.references[item.number] ?? item.marked)) return;
+                            setReferenceHtml((previous) => ({ ...previous, [item.number]: html }));
+                            editRow(item.number, "references", marked);
+                          }} />
+                      </div>
+                      {item.clash && <div>
+                        <strong>Existing: {item.clash.key}</strong>
+                        <div dangerouslySetInnerHTML={{ __html: sanitizePastedHtml(researchReadingHtml(item.clash.html)) }} />
+                        <p className="muted">Tags: {item.clash.tags.join(" ") || "None"}</p>
+                      </div>}
+                    </div>
+                    {(item.reason || checkedRow === item.number) && !uncheckedRows.includes(item.number) &&
+                      <p role={checkedRow === item.number ? "status" : undefined}>
+                        {checkedRow === item.number ? "Checked: " : ""}
+                        {item.reason ?? (item.status === "update" ? "Update is ready to import." : "Ready to import as a new reference.")}
+                      </p>}
+                    <div className="entry-actions">
+                      <button type="button" aria-label={`Check reference ${item.number}`}
+                        onClick={() => void run(false, edits, item.number)}>Check</button>
+                      {item.clash && !keepingBoth && item.status !== "update" && <button type="button" disabled={dirty}
+                        onClick={() => resolveRow(item.number, "update", item.clash?.fingerprint)}>Replace existing reference text</button>}
+                      {item.clash && !keepingBoth && <button type="button" disabled={dirty}
+                        title="Keep the existing reference and add the import batch tag"
+                        onClick={() => resolveRow(item.number, "keep", item.clash?.fingerprint)}>Import unchanged</button>}
+                      {item.clash && !keepingBoth && <button type="button" disabled={dirty}
+                        onClick={() => resolveRow(item.number, "editions", item.clash?.fingerprint)}>Keep both editions</button>}
+                      {keepingBoth && <button type="button"
+                        onClick={() => resolveRow(item.number, "restore")}>Undo Keep both editions</button>}
+                      {item.status === "new" && !keepingBoth && !dirty && <button type="button"
+                        onClick={() => setCollapsed([...collapsed, item.number])}>Accept key</button>}
+                      <button type="button" onClick={() => resolveRow(item.number, "skip")}>Skip</button>
+                    </div>
+                  </fieldset>
+                </li>
+              );
+            })}
+          </ol>
+          {dirty && <button type="button" disabled={busy} onClick={() => void run()}>Check edits</button>}
+          {needsReview && <p>Resolve or skip flagged references before importing.</p>}
+          <button type="button" className="bibliography-import-submit" disabled={busy || dirty || needsReview || !importable}
+            onClick={() => void run(true)}>Import accepted records</button>
+        </>
+      )}
+      {status && <p role="status">{status}</p>}
+    </section>
   );
 }
 

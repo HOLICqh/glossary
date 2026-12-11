@@ -6,6 +6,7 @@ import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { bibliographyImportChanges, planBibliographyImport } from "../lib/bibliography-import.mjs";
 
 const [dist] = process.argv.slice(2);
 if (!dist) throw new Error("Usage: node scripts/test-research-pilot.mjs PGLITE_DIST");
@@ -37,7 +38,7 @@ try {
     const functions = [
       "attach_glossary_attestation(uuid,uuid,integer)", "create_glossary_attestation(uuid,text,text,text,integer)",
       "detach_glossary_attestation(uuid,uuid,integer)", "renumber_glossary_attestations(uuid,jsonb)",
-      "delete_shared_glossary_passage(jsonb,uuid[])"
+      "delete_shared_glossary_passage(jsonb,uuid[])", "apply_glossary_bibliography_import(jsonb,jsonb)"
     ];
     for (const name of functions) {
       const { rows: [permissions] } = await db.query(`select
@@ -89,6 +90,29 @@ try {
     assert.deepEqual(remaining, { passage: false, links: false });
     assert.equal((await db.query("select body_rich_text from public.glossary_entries where id = $1", [other])).rows[0].body_rich_text, body);
     assert.equal((await db.query("select body_rich_text from public.glossary_entries where id = $1", [entry])).rows[0].body_rich_text, body);
+    const { rows: [oldEdition] } = await db.query(`insert into public.glossary_bibliography (citation_key, reference_html)
+      values ('SQL Author (2000)', '<p><em>Original edition</em> #chapter</p>') returning id, citation_key, reference_html`);
+    await db.query("insert into public.glossary_entry_references (entry_id, reference_id) values ($1, $2)", [entry, oldEdition.id]);
+    const sqlSource = "@SQL Author (2000)\n*New edition*.";
+    const [sqlClash] = planBibliographyImport(sqlSource, [oldEdition], {}, {});
+    const sqlPlan = planBibliographyImport(sqlSource, [oldEdition], {}, { editions: { 1: sqlClash.clash.fingerprint } });
+    const { changes } = bibliographyImportChanges(sqlPlan, [oldEdition], "#import2612111200");
+    const applySql = async (snapshot) => (await db.query("select public.apply_glossary_bibliography_import($1::jsonb, $2::jsonb) as result",
+      [JSON.stringify(snapshot), JSON.stringify(changes)])).rows[0].result;
+    assert.equal(await applySql([]), null);
+    assert.deepEqual(await applySql([oldEdition]), { created: 1, updated: 1 });
+    assert.equal(await applySql([oldEdition]), null);
+    const { rows: sqlEditions } = await db.query("select id, citation_key, reference_html from public.glossary_bibliography order by citation_key");
+    assert.equal(sqlEditions.length, 2);
+    assert.equal(sqlEditions[0].id, oldEdition.id);
+    assert.equal(sqlEditions[1].citation_key, "SQL Author (2000)%");
+    assert.ok(sqlEditions[0].reference_html.startsWith(oldEdition.reference_html));
+    assert.ok(sqlEditions[1].reference_html.includes("<em>New edition</em>"));
+    assert.ok(sqlEditions.every(({ reference_html }) => reference_html.includes("#bib-review") && reference_html.includes("#import2612111200")));
+    assert.equal((await db.query("select reference_id from public.glossary_entry_references where entry_id = $1", [entry])).rows[0].reference_id, oldEdition.id);
+    await db.query("delete from public.glossary_entry_references where entry_id = $1 and reference_id = $2", [entry, oldEdition.id]);
+    await db.query("delete from public.glossary_bibliography where id = any($1::uuid[])", [sqlEditions.map(({ id }) => id)]);
+    console.log("Bibliography import SQL passed: suffix keys, formatting, review tags, preserved links, and stale snapshot rejection.");
     console.log("Supabase migration SQL passed: permissions, numbering, stale snapshots and atomic shared passage deletion.");
   } finally {
     await db.close();
@@ -168,6 +192,63 @@ try {
   assert.deepEqual((await read()).manualReferences, []);
   assert.deepEqual((await read(second)).manualReferences, [reference.id]);
   assert.ok((await request("/bibliography")).some(({ id }) => id === reference.id));
+  const source = "Alpha, Ada. *First import*. 2001.\n\nBeta, Bea. *Second import*. 2002.";
+  const preview = await request("/bibliography-import", { source });
+  assert.deepEqual(preview.plan.map(({ status }) => status), ["new", "new"]);
+  assert.equal((await request("/bibliography-import", { source, token: preview.token })).created, 2);
+  const imported = (await request("/bibliography")).filter(({ reference_html }) => /First import|Second import/.test(reference_html));
+  const tags = imported.map(({ reference_html }) => reference_html.match(/<p>(#import\d{10})<\/p>$/)?.[1]);
+  assert.equal(tags.length, 2);
+  assert.match(tags[0], /^#import\d{10}$/);
+  assert.equal(tags[0], tags[1]);
+  const repeated = await request("/bibliography-import", { source });
+  assert.deepEqual(repeated.plan.map(({ status }) => status), ["unchanged", "unchanged"]);
+  const overlapSource = "@Author (2000)\nShared book.\n\n" + source;
+  const overlapDecisions = { skip: [2, 3] };
+  const overlap = await request("/bibliography-import", { source: overlapSource, decisions: overlapDecisions });
+  assert.deepEqual(overlap.plan.map(({ status }) => status), ["unchanged", "skipped", "skipped"]);
+  const batch = await request("/bibliography-import", { source: overlapSource, decisions: overlapDecisions, token: overlap.token });
+  assert.deepEqual([batch.created, batch.updated, batch.tagged], [0, 0, 1]);
+  const afterOverlap = await request("/bibliography");
+  assert.equal(afterOverlap.find(({ id }) => id === reference.id).reference_html, reference.reference_html + "<p>" + batch.tag + "</p>");
+  assert.deepEqual(afterOverlap.filter(({ id }) => imported.some((item) => item.id === id)), imported);
+  const revisedSource = "@Author (2000)\n*Corrected shared book.*\n\nMissing key.";
+  const clash = await request("/bibliography-import", { source: revisedSource });
+  assert.deepEqual(clash.plan.map(({ status }) => status), ["review", "review"]);
+  await request("/bibliography-import", { source: revisedSource, token: clash.token }, 409);
+  const decisions = { updates: { 1: clash.plan[0].clash.fingerprint }, skip: [2] };
+  const resolved = await request("/bibliography-import", { source: revisedSource, decisions });
+  assert.deepEqual(resolved.plan.map(({ status }) => status), ["update", "skipped"]);
+  assert.equal((await request("/bibliography-import", { source: revisedSource, decisions, token: resolved.token })).updated, 1);
+  const updatedReference = (await request("/bibliography")).find(({ id }) => id === reference.id);
+  assert.match(updatedReference.reference_html, /<em>Corrected shared book\.<\/em>/);
+  assert.deepEqual((await read(second)).manualReferences, [reference.id]);
+  const editionSource = "@Author (2000)\n*Another edition.*";
+  const editionClash = await request("/bibliography-import", { source: editionSource });
+  const editionDecisions = { editions: { 1: editionClash.plan[0].clash.fingerprint } };
+  const blockedEdition = await request("/bibliography-import", { source: editionSource, decisions: editionDecisions,
+    keyOverrides: { 1: "Author (2000)" } });
+  assert.equal(blockedEdition.plan[0].status, "review");
+  const editionRequest = { source: editionSource, decisions: editionDecisions };
+  const editionPreview = await request("/bibliography-import", editionRequest);
+  assert.equal(editionPreview.plan[0].editionOf, reference.id);
+  const editionBatch = await request("/bibliography-import", { ...editionRequest, token: editionPreview.token });
+  assert.deepEqual([editionBatch.created, editionBatch.updated, editionBatch.tagged], [1, 0, 1]);
+  assert.equal(editionBatch.markedForReview, 2);
+  const editions = await request("/bibliography");
+  const oldEdition = editions.find(({ id }) => id === reference.id);
+  const newEdition = editions.find(({ citation_key }) => citation_key === "Author (2000)%");
+  assert.equal(oldEdition.citation_key, "Author (2000)");
+  const batchStamp = "<p>" + editionBatch.tag + "</p>";
+  const oldText = oldEdition.reference_html.replace("<p>#bib-review</p>", "");
+  assert.equal(updatedReference.reference_html.includes(batchStamp) ? oldText : oldText.replace(batchStamp, ""),
+    updatedReference.reference_html);
+  assert.match(newEdition.reference_html, /<em>Another edition\.<\/em>/);
+  for (const item of [oldEdition, newEdition]) {
+    assert.ok(item.reference_html.includes("#bib-review"));
+    assert.ok(item.reference_html.includes(editionBatch.tag));
+  }
+  assert.deepEqual((await read(second)).manualReferences, [reference.id]);
   const shared = (await read()).passages.find(({ id }) => id === b.id);
   const deleteShared = (passage, expectedLinks, status = 200) =>
     request("/shared-passage-delete", { passage, expectedLinks }, status);

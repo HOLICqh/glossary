@@ -17,6 +17,23 @@ afterEach(() => {
   push.mockClear();
 });
 
+it.each(["passages", "bibliography"] as const)("shows all matching %s without a Show more step", async (tab) => {
+  const ids = Array.from({ length: 25 }, (_, index) => String(index + 1));
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+    passages: ids.map((id) => ({ id, quotation_html: `Passage ${id}`, translation_html: "", citation_html: "" })),
+    bibliography: ids.map((id) => ({ id, citation_key: `Key ${id}`, reference_html: `Reference ${id}` })),
+    passageLinks: [], referenceLinks: [], entries: []
+  })));
+  render(<ResearchLibrary tab={tab} />);
+  await screen.findByRole("button", { name: /Passage 25|Reference 25/ });
+  expect(screen.getAllByRole("listitem")).toHaveLength(25);
+  expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  fireEvent.change(screen.getByRole("textbox", { name: `Search ${tab}` }), {
+    target: { value: tab === "passages" ? "Passage 25" : "Reference 25" }
+  });
+  expect(screen.getAllByRole("listitem")).toHaveLength(1);
+});
+
 function editBody(container: HTMLElement, selector: string, text: string) {
   const field = container.querySelector(selector);
   if (!field) throw new Error("Missing editor");

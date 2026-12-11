@@ -1,4 +1,11 @@
+import { escapeHtml } from "@/lib/editor-html";
+
 export function formattedBibliographyPaste(html: string): string | null {
+  const text = bibliographyEditorText(html);
+  return /\*[^*\n]+\*/.test(text) ? text : null;
+}
+
+export function bibliographyEditorText(html: string): string {
   const document = new DOMParser().parseFromString(html, "text/html");
   document.querySelectorAll("script, style").forEach((node) => node.remove());
   const blocks = /^(P|DIV|LI|H[1-6])$/;
@@ -17,7 +24,11 @@ export function formattedBibliographyPaste(html: string): string | null {
   }
 
   const text = serialize(document.body).trim();
-  if (!/\*[^*\n]+\*/.test(text)) return null;
   return text.replace(/\n[ \t]*\n(?:[ \t]*\n)*/g, "\n\n")
     .replace(/^(@[^\n]+)\n\n/gm, "$1\n");
+}
+export function bibliographyPasteHtml(html: string): string {
+  return bibliographyEditorText(html).split(/\n\n/).filter(Boolean)
+    .map((block) => `<p>${escapeHtml(block).replace(/\*([^*\n]+)\*/g, "<em>$1</em>").replace(/\n/g, "<br>")}</p>`)
+    .join("");
 }

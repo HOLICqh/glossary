@@ -1,6 +1,32 @@
 import { expect, it } from "vitest";
 
-import { planBibliographyImport } from "@/lib/bibliography-import.mjs";
+import { bibliographyImportChanges, planBibliographyImport } from "@/lib/bibliography-import.mjs";
+
+it("matches equivalent rendered italics and allows an explicit keep decision for a clash", () => {
+  const record = { id: "shared", citation_key: "Example",
+    reference_html: "<p><i>Example&nbsp;</i><span>title</span> (17 BCE). #chapter</p>" };
+  const source = "@Example\n*Example* title (17 BCE).";
+  expect(planBibliographyImport(source, [record], {}, {})[0].status).toBe("unchanged");
+  const different = "@Example\n*Example title* (17 BCE).";
+  const [clash] = planBibliographyImport(different, [record], {}, {});
+  expect(clash.status).toBe("review");
+  const plan = planBibliographyImport(different, [record], {}, { keep: { 1: clash.clash!.fingerprint } });
+  expect(plan[0]).toMatchObject({ status: "unchanged", id: record.id });
+  expect(bibliographyImportChanges(plan, [record], "#import2612111200").changes[0].reference_html)
+    .toBe(record.reference_html + "<p>#import2612111200</p>");
+});
+
+it("adds the batch tag to unchanged references without replacing their formatting, tags, or citation keys", () => {
+  const record = { id: "shared", citation_key: "Author (2000); Alias (2000)",
+    reference_html: "<p><em>Shared book.</em> #chapter-one</p><p>#import2612101200</p>" };
+  const tag = "#import2612111200";
+  const plan = planBibliographyImport("@Alias (2000)\n*Shared book.*\n\n@Skip\nOther.", [record], {}, { skip: [2] });
+  expect(plan.map(({ status }) => status)).toEqual(["unchanged", "skipped"]);
+  const { changes, result } = bibliographyImportChanges(plan, [record], tag);
+  expect(result).toEqual({ created: 0, updated: 0, tagged: 1, markedForReview: 0, tag });
+  expect(changes).toEqual([{ ...record, reference_html: record.reference_html + "<p>" + tag + "</p>" }]);
+  expect(bibliographyImportChanges(plan, changes as typeof record[], tag).changes).toEqual([]);
+});
 
 it("updates existing records by their primary key and does not duplicate an alias", () => {
   const catalogue = [{ id: "existing", citation_key: "Fung (1952); Bodde (1952)", reference_html: "<p>Old.</p>" }];

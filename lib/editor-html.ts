@@ -16,7 +16,8 @@ function sanitizeInlineNode(node: Node, preserveGlossaryLinks: boolean): string 
 
   const element = node as HTMLElement;
   const tag = element.tagName.toLowerCase();
-  const content = Array.from(element.childNodes).map((child) => sanitizeInlineNode(child, preserveGlossaryLinks)).join("");
+  const content = Array.from(element.childNodes)
+    .map((child) => sanitizeInlineNode(child, preserveGlossaryLinks)).join("");
 
   if (tag === "br") {
     return "<br>";

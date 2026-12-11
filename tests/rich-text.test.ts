@@ -20,6 +20,7 @@ describe("paste sanitization", () => {
     expect(sanitizePastedHtml(html)).toBe("<p>Alpha <em>Beta</em></p>");
   });
 
+
   it("normalizes heading paste to a single inline line", () => {
     const html = "<div><b>Mòzǐ</b> <span style='font-size: 30px;'>墨子</span></div>";
 

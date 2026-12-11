@@ -1,4 +1,7 @@
 import type { GlossaryEntry } from "@/lib/types";
+import { splitEditorialNote } from "@/lib/editorial-note.mjs";
+
+export { splitEditorialNote };
 
 const tagPattern = /#[\p{L}\p{N}_-]+/gu;
 
@@ -8,30 +11,6 @@ export function omitEditorialNote(entry: GlossaryEntry): GlossaryEntry {
     body_rich_text: splitEditorialNote(entry.body_rich_text).body,
     plain_text_search_cache: ""
   };
-}
-
-export function splitEditorialNote(html: string): { body: string; note: string } {
-  const open: { name: string; markup: string }[] = [];
-  const tokens = /<!--[^]*?-->|<(?:[^<>"']|"[^"]*"|'[^']*')+>|(?:%|&#0*37;|&#x0*25;|&percnt;){2}/gi;
-  for (const token of html.matchAll(tokens)) {
-    const markup = token[0];
-    if (!markup.startsWith("<")) {
-      return {
-        body: html.slice(0, token.index) + open.slice().reverse().map(({ name }) => "</" + name + ">").join(""),
-        note: open.map((tag) => tag.markup).join("") + html.slice(token.index)
-      };
-    }
-    const tag = markup.match(/^<(\/?)([a-z][\w-]*)\b/i);
-    if (!tag) continue;
-    const name = tag[2].toLowerCase();
-    if (tag[1]) {
-      const index = open.map((item) => item.name).lastIndexOf(name);
-      if (index >= 0) open.length = index;
-    } else if (!/^(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/.test(name)) {
-      open.push({ name, markup });
-    }
-  }
-  return { body: html, note: "" };
 }
 
 export function extractTagsFromHtml(html: string): string[] {
