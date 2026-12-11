@@ -2,6 +2,8 @@
 
 Small `Next.js` + `TypeScript` glossary app for a Handbook on Chinese logic.
 
+For day-to-day editing and bibliography import, see the [draft Editor Guide](docs/editor-guide.md).
+
 The current application has a deliberately simple model:
 - each entry is a formatted heading plus a formatted body
 - public visitors can search and read

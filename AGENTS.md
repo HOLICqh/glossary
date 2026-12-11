@@ -9,6 +9,8 @@
 
 ## Conventions
 
+- Text titles, including chapters and commentaries, use italic pinyin followed by Hanzi enclosed in 《》, e.g. `<em>Xúnzǐ</em>《荀子》`; person and concept headings do not use title brackets. Do not add type labels such as `(work)`, `(person)`, or `(chapter)` to headwords. Preserve genuine aliases and title subtitles.
+- Keep title brackets in `heading_rich_text`, not in `headword_pinyin` or around the complete `headword_characters` field. Identify texts from their content and `#text` tags, not the legacy `text` entry type alone.
 - Keep glossary rules in `lib/` so search, export, QC, and import behavior stay consistent.
 - Treat the live UI model as `heading + body`, even if internal types retain extra legacy fields.
 - Prefer the current in-place entry workflow over separate edit pages or large form-heavy admin screens.
