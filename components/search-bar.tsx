@@ -3,16 +3,17 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
 
-export function SearchBar() {
+export function SearchBar({ initialQuery, beforeSearch }: { initialQuery?: string; beforeSearch?: () => boolean } = {}) {
   const params = useSearchParams();
   const router = useRouter();
-  const [query, setQuery] = useState(params.get("q") ?? "");
+  const [query, setQuery] = useState(initialQuery ?? params.get("q") ?? "");
 
   return (
     <form
       className="search-bar"
       onSubmit={(event) => {
         event.preventDefault();
+        if (beforeSearch && !beforeSearch()) return;
         const next = new URLSearchParams(params.toString());
         next.delete("imported");
         next.delete("import_status");

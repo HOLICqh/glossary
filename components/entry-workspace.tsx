@@ -1,6 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { ArrowLeft } from "lucide-react";
+import { AppShell } from "@/components/app-shell";
+import { SearchBar } from "@/components/search-bar";
 import { DeleteRecordButton } from "@/components/delete-record-button";
 import { EntryResearchPanel } from "@/components/entry-research";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -43,6 +46,8 @@ export function EntryWorkspace({
   const saveTimerRef = useRef<number | null>(null);
   const revisionRef = useRef(entry.updated_at);
   const conflictedRef = useRef(false);
+  const leavingRef = useRef(false);
+  const [researchDirty, setResearchDirty] = useState(false);
   const saveQueueRef = useRef(Promise.resolve(true));
   const [conflicted, setConflicted] = useState(false);
   const savedHeadingHtmlRef = useRef(formatHeading(entry));
@@ -93,7 +98,7 @@ export function EntryWorkspace({
   }, [availableHeadingOptions, entry.id, linkQuery]);
 
   const saveDraft = useCallback(async () => {
-    if (conflictedRef.current) return false;
+    if (conflictedRef.current || leavingRef.current) return false;
     const headingHtml = headingEditorRef.current?.getHtml() ?? savedHeadingHtmlRef.current;
     const headingText = headingEditorRef.current?.getText() ?? savedHeadingHtmlRef.current;
     const bodyHtml = bodyEditorRef.current?.getHtml() ?? savedBodyHtmlRef.current;
@@ -160,7 +165,7 @@ export function EntryWorkspace({
   }, []);
 
   const schedulePersist = useCallback(() => {
-    if (!isEditing || !canEdit || conflictedRef.current) {
+    if (!isEditing || !canEdit || conflictedRef.current || leavingRef.current) {
       return;
     }
     if (saveTimerRef.current) {
@@ -277,26 +282,35 @@ export function EntryWorkspace({
     setLinkQuery("");
   }
 
+  function confirmNavigation() {
+    const heading = headingEditorRef.current;
+    const body = bodyEditorRef.current;
+    const dirty = researchDirty || (heading && heading.getHtml() !== savedHeadingHtmlRef.current) ||
+      (body && body.getHtml() !== savedBodyHtmlRef.current);
+    if (dirty && !window.confirm("Leave this entry and discard unsaved changes? An autosave already in progress may still finish.")) return false;
+    leavingRef.current = true;
+    if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+    return true;
+  }
+
+  const initialQuery = new URLSearchParams(backHref.split("?")[1] ?? "").get("q") ?? "";
   return (
+    <AppShell editor={canEdit} headerControls={<SearchBar initialQuery={initialQuery} beforeSearch={confirmNavigation} />}>
     <article className="panel entry-workspace">
       <div className="workspace-bar">
-        <a
-          href={backHref}
+        <Link
+          href={{ pathname: "/", search: backHref.startsWith("/?") ? backHref.slice(1) : "" }}
+          scroll={false}
+          className="list-icon-link"
+          aria-label="Back to results"
+          title="Back to results"
           onClick={(event) => {
-            if (typeof window === "undefined") {
-              return;
-            }
-
-            const referrer = document.referrer;
-            const sameOriginReferrer = referrer.startsWith(window.location.origin);
-            if (sameOriginReferrer && window.history.length > 1) {
-              event.preventDefault();
-              window.history.back();
-            }
+            if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+            if (!confirmNavigation()) event.preventDefault();
           }}
         >
-          Back to results
-        </a>
+          <ArrowLeft size={17} aria-hidden="true" />
+        </Link>
         <div className="workspace-controls">
           {canEdit ? (
             <div className="mode-toggle" role="group" aria-label="Entry mode">
@@ -305,6 +319,7 @@ export function EntryWorkspace({
                 className={!isEditing ? "toggle-button active" : "toggle-button"}
                 onClick={async () => {
                   if (isEditing) {
+                    if (researchDirty && !window.confirm("Switch to view mode and discard unsaved research changes?")) return;
                     if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
                     if (!(await persist())) return;
                     if (headingEditorRef.current?.getHtml() !== savedHeadingHtmlRef.current ||
@@ -420,6 +435,7 @@ export function EntryWorkspace({
             </div>
           ) : null}
           {showResearch && <EntryResearchPanel entryId={entry.id} body={savedBodyHtml}
+            onDraftChange={setResearchDirty}
             previewPassageRenumbering={previewPassageRenumbering}
             readDraftBodyText={() => bodyEditorRef.current?.getElement()?.textContent ?? ""}
             onCitationReview={(review) => {
@@ -441,5 +457,6 @@ export function EntryWorkspace({
         </>
       )}
     </article>
+    </AppShell>
   );
 }

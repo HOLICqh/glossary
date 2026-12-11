@@ -1,6 +1,5 @@
 import { notFound } from "next/navigation";
 
-import { AppShell } from "@/components/app-shell";
 import { EntryWorkspace } from "@/components/entry-workspace";
 import { getUserRole } from "@/lib/auth";
 import { containsPlaceholderTag, omitEditorialNote } from "@/lib/body";
@@ -31,18 +30,16 @@ export default async function EntryPage({
   const migratedCount = showResearch ? await migratedPassageCount(entry.id) : undefined;
   const projection = migratedCount ? projectLegacyAttestations(entry.body_rich_text, migratedCount) : null;
   return (
-    <AppShell editor={role === "editor"}>
-      <EntryWorkspace
-        key={entry.id}
-        entry={role === "editor" ? entry : omitEditorialNote({ ...entry, body_rich_text: projection?.body ?? entry.body_rich_text })}
-        canEdit={role === "editor"}
-        initiallyEditing={role === "editor" ? query.edit !== "0" : false}
-        backHref={query.back || "/"}
-        headingOptions={headingOptions}
-        showResearch={showResearch}
-        previewPassageRenumbering={passageNumberingEnabled()}
-        bodyProjection={role === "editor" ? projection ?? undefined : undefined}
-      />
-    </AppShell>
+    <EntryWorkspace
+      key={entry.id}
+      entry={role === "editor" ? entry : omitEditorialNote({ ...entry, body_rich_text: projection?.body ?? entry.body_rich_text })}
+      canEdit={role === "editor"}
+      initiallyEditing={role === "editor" ? query.edit !== "0" : false}
+      backHref={query.back?.startsWith("/?") ? query.back : "/"}
+      headingOptions={headingOptions}
+      showResearch={showResearch}
+      previewPassageRenumbering={passageNumberingEnabled()}
+      bodyProjection={role === "editor" ? projection ?? undefined : undefined}
+    />
   );
 }

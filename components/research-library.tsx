@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { ArrowLeft } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { AppShell } from "@/components/app-shell";
 import { DeleteRecordButton } from "@/components/delete-record-button";
@@ -23,6 +24,7 @@ export function ResearchLibrary({ tab, allowSharedPassageDeletion = false }: {
   const [reference, setReference] = useState<ResearchReference | null>(null);
   const [editing, setEditing] = useState(true);
   const [query, setQuery] = useState("");
+  const [detailQuery, setDetailQuery] = useState("");
   const [limit, setLimit] = useState(20);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -66,14 +68,16 @@ export function ResearchLibrary({ tab, allowSharedPassageDeletion = false }: {
     : undefined;
   const dirty = current && (storedRecord ? JSON.stringify(storedRecord) !== JSON.stringify(current)
     : [...researchTagFields(current), ...("citation_key" in current ? [current.citation_key] : [])].some((value) => value.trim()));
-  function backToList() {
-    if (dirty && !window.confirm("Discard unsaved changes and return to the list?")) return;
+  function backToList(): boolean {
+    if (dirty && !window.confirm("Discard unsaved changes and return to the list?")) return false;
     setPassage(null);
     setReference(null);
     setMessage("");
+    return true;
   }
 
   function showRecord(item: ResearchPassage | ResearchReference) {
+    setDetailQuery(query);
     setEditing(!item.id);
     setMessage("");
     if ("quotation_html" in item) setPassage(item);
@@ -170,14 +174,26 @@ export function ResearchLibrary({ tab, allowSharedPassageDeletion = false }: {
   }
 
   const search = (
-    <div className="search-bar">
-      <input aria-label={`Search ${tab}`} value={query} disabled={busy} placeholder={`Search ${tab}: text, #tag, or -#tag`}
+    <form className="search-bar" onSubmit={(event) => {
+      event.preventDefault();
+      if (busy || (current && !backToList())) return;
+      if (current) setQuery(detailQuery);
+      setLimit(20);
+      setSelectedIds(new Set());
+    }}>
+      <input aria-label={`Search ${tab}`} value={current ? detailQuery : query}
+        disabled={busy} placeholder={`Search ${tab}: text, #tag, or -#tag`}
         onChange={(event) => {
+          if (current) {
+            setDetailQuery(event.target.value);
+            return;
+          }
           setQuery(event.target.value);
           setLimit(20);
           setSelectedIds(new Set());
         }} />
-    </div>
+      <button type="submit" disabled={busy}>Search</button>
+    </form>
   );
 
   return (
@@ -270,7 +286,8 @@ export function ResearchLibrary({ tab, allowSharedPassageDeletion = false }: {
           {current && (
             <section className="panel entry-workspace" aria-label={passage ? "Shared passage" : "Bibliography record"}>
               <div className="workspace-bar">
-                <button type="button" className="back-to-list" disabled={busy} onClick={backToList}>Back to list</button>
+                <button type="button" className="list-icon-button" aria-label="Back to list" title="Back to list"
+                  disabled={busy} onClick={backToList}><ArrowLeft size={17} aria-hidden="true" /></button>
                 <div className="workspace-controls">
                   <div className="mode-toggle" role="group" aria-label="Entry mode">
                     <button type="button" className={editing ? "toggle-button" : "toggle-button active"}

@@ -231,13 +231,14 @@ export function BibliographyImport({ onImported }: { onImported: (summary: strin
   );
 }
 
-export function EntryResearchPanel({ entryId, body, readOnly = false, previewPassageRenumbering = false, readDraftBodyText, onCitationReview }: {
+export function EntryResearchPanel({ entryId, body, readOnly = false, previewPassageRenumbering = false, readDraftBodyText, onCitationReview, onDraftChange }: {
   entryId: string;
   body: string;
   readOnly?: boolean;
   previewPassageRenumbering?: boolean;
   readDraftBodyText?: () => string;
   onCitationReview?: (review: CitationReview) => void;
+  onDraftChange?: (dirty: boolean) => void;
 }) {
   const [data, setData] = useState<EntryResearch | null>(null);
   const [catalogue, setCatalogue] = useState<ResearchPassage[] | null>(null);
@@ -252,6 +253,12 @@ export function EntryResearchPanel({ entryId, body, readOnly = false, previewPas
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const entryQuery = "?entry=" + encodeURIComponent(entryId);
+  const savedPassage = passage?.id ? data?.passages.find(({ id }) => id === passage.id) : undefined;
+  const passageDirty = Boolean(passage && (["quotation_html", "translation_html", "citation_html"] as const)
+    .some((field) => savedPassage ? passage[field] !== savedPassage[field] : stripHtmlTags(passage[field]).trim()));
+  const referenceDirty = Boolean(reference && (reference.citation_key.trim() || stripHtmlTags(reference.reference_html).trim()));
+  useEffect(() => { onDraftChange?.(passageDirty || referenceDirty); }, [onDraftChange, passageDirty, referenceDirty]);
+  useEffect(() => () => onDraftChange?.(false), [onDraftChange]);
 
   useEffect(() => {
     let active = true;
