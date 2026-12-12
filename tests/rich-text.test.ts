@@ -38,6 +38,24 @@ describe("paste sanitization", () => {
     expect(sanitizePastedHtml(html, true)).toBe("<em>Mòzǐ</em> external");
   });
 
+  it("makes safe ctext URLs compact in citations without losing query strings or fragments", () => {
+    const url = "https://ctext.org/mozi?x=1&amp;y=2#n123";
+    const html = `<p>Mozi (${url}). #draft <a href="https://www.ctext.org/mozi" onclick="bad()">source</a></p>`;
+    const view = sanitizePastedHtml(html, false, false, "view");
+    expect(view).toContain(`(<a class="ctext-link" href="${url}">ctext</a>).`);
+    expect(view).toContain('<a class="ctext-link" href="https://www.ctext.org/mozi">ctext</a>');
+    expect(view).not.toMatch(/#draft|onclick/);
+    const edit = sanitizePastedHtml(html, false, false, "edit");
+    expect(edit).toContain(`href="${url}">${url}</a>`);
+    expect(edit).toContain("#draft");
+    expect(sanitizePastedHtml(html)).not.toContain("ctext-link");
+  });
+
+  it("does not link lookalike hosts, credential URLs, or unsafe schemes", () => {
+    const html = '<p>https://ctext.org.example/x https://example@ctext.org/x <a href="javascript:alert(1)">no</a></p>';
+    expect(sanitizePastedHtml(html, false, false, "view")).not.toContain("<a");
+  });
+
   it("turns plain text paragraphs into normalized HTML", () => {
     const text = "First line\nstill first\n\nSecond paragraph";
 

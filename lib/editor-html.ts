@@ -5,9 +5,35 @@ export function escapeHtml(value: string): string {
     .replace(/>/g, "&gt;");
 }
 
-function sanitizeInlineNode(node: Node, preserveGlossaryLinks: boolean): string {
+type CtextMode = "view" | "preview" | "edit";
+
+function ctextLink(href: string, label: string, mode: CtextMode): string | null {
+  try {
+    const url = new URL(href);
+    if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.port ||
+      !["ctext.org", "www.ctext.org"].includes(url.hostname)) return null;
+    const safeHref = escapeHtml(url.href).replace(/"/g, "&quot;");
+    return `<a class="ctext-link" href="${safeHref}">${mode === "edit" ? label || safeHref : "ctext"}</a>`;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeInlineNode(node: Node, preserveGlossaryLinks: boolean, ctext?: CtextMode): string {
   if (node.nodeType === Node.TEXT_NODE) {
-    return escapeHtml(node.textContent ?? "");
+    const value = node.textContent ?? "";
+    if (!ctext) return escapeHtml(value);
+    const ordinaryText = (text: string) => escapeHtml(ctext === "view" ? text.replace(/#[\p{L}\p{N}_-]+/gu, "") : text);
+    let offset = 0;
+    let html = "";
+    for (const match of value.matchAll(/https?:\/\/[^\s<>"'，。；、）】]+/gi)) {
+      const href = match[0].replace(/[.,;:!?)\]]+$/, "");
+      const anchor = ctextLink(href, escapeHtml(href), ctext);
+      if (!anchor) continue;
+      html += ordinaryText(value.slice(offset, match.index)) + anchor;
+      offset = match.index + href.length;
+    }
+    return html + ordinaryText(value.slice(offset));
   }
 
   if (node.nodeType !== Node.ELEMENT_NODE) {
@@ -17,7 +43,12 @@ function sanitizeInlineNode(node: Node, preserveGlossaryLinks: boolean): string 
   const element = node as HTMLElement;
   const tag = element.tagName.toLowerCase();
   const content = Array.from(element.childNodes)
-    .map((child) => sanitizeInlineNode(child, preserveGlossaryLinks)).join("");
+    .map((child) => sanitizeInlineNode(child, preserveGlossaryLinks, tag === "a" ? undefined : ctext)).join("");
+
+  if (tag === "a" && ctext) {
+    const anchor = ctextLink(element.getAttribute("href") ?? "", content, ctext);
+    if (anchor) return anchor;
+  }
 
   if (tag === "br") {
     return "<br>";
@@ -41,10 +72,10 @@ function sanitizeInlineNode(node: Node, preserveGlossaryLinks: boolean): string 
   return content;
 }
 
-export function sanitizePastedHtml(html: string, singleLine = false, preserveGlossaryLinks = false): string {
+export function sanitizePastedHtml(html: string, singleLine = false, preserveGlossaryLinks = false, ctext?: CtextMode): string {
   const parser = new DOMParser();
   const doc = parser.parseFromString(html, "text/html");
-  const sanitize = (node: Node) => sanitizeInlineNode(node, preserveGlossaryLinks);
+  const sanitize = (node: Node) => sanitizeInlineNode(node, preserveGlossaryLinks, ctext);
 
   if (singleLine) {
     return Array.from(doc.body.childNodes)

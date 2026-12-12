@@ -563,6 +563,24 @@ button.research-attestation-edit {
   cursor: text;
 }
 
+a.ctext-link {
+  color: #815129;
+  text-decoration: none;
+}
+
+a.ctext-link:hover {
+  text-decoration: underline;
+}
+
+.editor-surface a.ctext-link {
+  cursor: text;
+  text-decoration: underline;
+}
+
+.editor-surface[data-modifier-nav="true"] a.ctext-link {
+  cursor: pointer;
+}
+
 .body-editor[data-modifier-nav="true"] a,
 .heading-editor[data-modifier-nav="true"] a {
   cursor: pointer;

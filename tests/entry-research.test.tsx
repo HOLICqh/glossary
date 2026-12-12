@@ -47,6 +47,23 @@ function selectResearchText() {
   selection.addRange(range);
 }
 
+it("displays a compact ctext link in a public passage citation", async () => {
+  const href = "https://ctext.org/mozi#n123";
+  setup([{ ...passage(1), citation_html: `Mozi ${href} #private` }]);
+  render(<EntryResearchPanel entryId="example" body="" readOnly />);
+  const link = await screen.findByRole("link", { name: "ctext" });
+  expect(link.getAttribute("href")).toBe(href);
+  expect(screen.getByLabelText("Passage citations").textContent).not.toContain("#private");
+});
+
+it("keeps citation URLs visible and prevents ordinary clicks from navigating in the editor", () => {
+  const href = "https://ctext.org/mozi";
+  render(<Field label="Passage citation" html={href} ctext onChange={vi.fn()} />);
+  const link = screen.getByRole("link", { name: href });
+  expect(link.getAttribute("href")).toBe(href);
+  expect(fireEvent.click(link)).toBe(false);
+});
+
 it("converts a selection in bibliography text without offering hotlinks", async () => {
   const fetch = vi.fn(async () => Response.json({ text: "Mòzǐ" }));
   vi.stubGlobal("fetch", fetch);

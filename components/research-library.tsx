@@ -10,6 +10,7 @@ import { BibliographyImport, confirmSharedPassageEdit, Field, researchRequest } 
 import { stripHtmlTags } from "@/lib/heading";
 import { sanitizePastedHtml } from "@/lib/editor-html";
 import { matchesResearchSearch, researchReadingHtml, researchTagFields, researchTags } from "@/lib/research-tags";
+import { splitEditorialNote } from "@/lib/body";
 import { normalizeTagValue } from "@/lib/tag-helpers";
 import { bibliographyUsage, sortBibliography } from "@/lib/research-bibliography";
 import type { ResearchLibraryData, ResearchPassage, ResearchReference } from "@/lib/research-types";
@@ -328,7 +329,7 @@ export function ResearchLibrary({ tab, allowSharedPassageDeletion = false }: {
                 <>
                   {([["Quotation", "quotation_html"], ["Translation", "translation_html"], ["Passage citation", "citation_html"]] as const)
                     .map(([label, field]) => <Field key={field} label={label} html={passage[field]}
-                      hotlinks={field === "translation_html"} pinyin={field !== "quotation_html"}
+                      hotlinks={field === "translation_html"} pinyin={field !== "quotation_html"} ctext={field === "citation_html"}
                       onChange={(html) => setPassage((current) => current && { ...current, [field]: html })} />)}
                   <div className="entry-actions">
                     <button type="button" disabled={!stripHtmlTags(passage.quotation_html)}
@@ -356,11 +357,13 @@ export function ResearchLibrary({ tab, allowSharedPassageDeletion = false }: {
                 <div className="rich-editor research-reading">
                   {reference?.citation_key && <h2>{reference.citation_key}</h2>}
                   {researchTagFields(current).map((html, index) => {
-                    const visible = researchReadingHtml(html);
+                    const citation = Boolean(passage && index === 2);
+                    const visible = citation ? sanitizePastedHtml(splitEditorialNote(html).body, false, false, "view")
+                      : sanitizePastedHtml(researchReadingHtml(html), false, Boolean(passage && index === 1));
                     if (!stripHtmlTags(visible)) return null;
                     return <div key={index} className={passage && index === 0 ? "research-quotation" : undefined}
                       lang={passage && index === 0 ? "zh-Hant" : undefined}
-                      dangerouslySetInnerHTML={{ __html: sanitizePastedHtml(visible, false, Boolean(passage && index === 1)) }} />;
+                      dangerouslySetInnerHTML={{ __html: visible }} />;
                   })}
                 </div>
               )}

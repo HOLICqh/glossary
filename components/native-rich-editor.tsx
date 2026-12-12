@@ -33,10 +33,12 @@ export const NativeRichEditor = forwardRef<
     ariaLabel?: string;
     disabled?: boolean;
     formatPastedHtml?: (html: string) => string;
+    formatPastedText?: (html: string) => string;
+    formatOnBlur?: (html: string) => string;
     onDirty?: () => void;
   }
 >(function NativeRichEditor(
-  { className, initialHtml, placeholder, singleLine = false, ariaLabel, disabled, formatPastedHtml, onDirty },
+  { className, initialHtml, placeholder, singleLine = false, ariaLabel, disabled, formatPastedHtml, formatPastedText, formatOnBlur, onDirty },
   ref
 ) {
   const editorRef = useRef<HTMLDivElement>(null);
@@ -258,6 +260,11 @@ export const NativeRichEditor = forwardRef<
           pendingDirtyRef.current = true;
           return;
         }
+        if (formatOnBlur && editorRef.current) {
+          const html = editorRef.current.innerHTML;
+          const formatted = formatOnBlur(html);
+          if (formatted !== html) editorRef.current.innerHTML = formatted;
+        }
         onDirty?.();
       }}
       onCompositionStart={() => {
@@ -274,9 +281,10 @@ export const NativeRichEditor = forwardRef<
         event.preventDefault();
         const html = event.clipboardData.getData("text/html");
         const text = event.clipboardData.getData("text/plain");
+        const plainHtml = html ? "" : sanitizePastedText(text, singleLine);
         const sanitized = html
           ? (formatPastedHtml?.(html) || sanitizePastedHtml(html, singleLine))
-          : sanitizePastedText(text, singleLine);
+          : (formatPastedText?.(plainHtml) ?? plainHtml);
         if (sanitized) {
           insertHtmlAtSelection(sanitized);
         }

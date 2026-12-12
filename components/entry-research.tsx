@@ -49,12 +49,15 @@ export function confirmSharedPassageEdit() {
   return window.confirm("Save changes to this shared passage? Every glossary entry linked to it will show the updated passage.");
 }
 
-export function Field({ label, html, onChange, hotlinks = false, pinyin = true }: {
+const editCtextCitation = (html: string) => sanitizePastedHtml(html, false, false, "edit");
+
+export function Field({ label, html, onChange, hotlinks = false, pinyin = true, ctext = false }: {
   label: string;
   html: string;
   onChange: (html: string) => void;
   hotlinks?: boolean;
   pinyin?: boolean;
+  ctext?: boolean;
 }) {
   const editor = useRef<NativeRichEditorHandle>(null);
   const [message, setMessage] = useState("");
@@ -104,7 +107,9 @@ export function Field({ label, html, onChange, hotlinks = false, pinyin = true }
           onClick={() => void useSelection("link")}>Hotlink selection</button>}
       </div>
       <NativeRichEditor ref={editor} className="editor-surface" placeholder={label}
-        initialHtml={sanitizePastedHtml(html, false, hotlinks)} onDirty={() => onChange(editor.current?.getHtml() ?? "")} />
+        initialHtml={ctext ? editCtextCitation(html) : sanitizePastedHtml(html, false, hotlinks)}
+        formatPastedHtml={ctext ? editCtextCitation : undefined} formatPastedText={ctext ? editCtextCitation : undefined}
+        formatOnBlur={ctext ? editCtextCitation : undefined} onDirty={() => onChange(editor.current?.getHtml() ?? "")} />
       {message && <div role="status">{message}</div>}
       {matches && (
         <div className="link-picker">
@@ -437,7 +442,7 @@ export function EntryResearchPanel({ entryId, body, readOnly = false, previewPas
   if (!data) return <p role="status">{status || "Loading research records..."}</p>;
   const displayHtml = (html: string) => readOnly ? researchReadingHtml(html) : splitEditorialNote(html).body;
   const passages = data.passages.map((item) => {
-    const citation = displayHtml(item.citation_html);
+    const citation = splitEditorialNote(item.citation_html).body;
     const quotation = displayHtml(item.quotation_html);
     const translation = displayHtml(item.translation_html);
     const { quotationHtml, citationHtml } = stripHtmlTags(citation)
@@ -450,7 +455,10 @@ export function EntryResearchPanel({ entryId, body, readOnly = false, previewPas
     data.bibliography.flatMap((item, index) => data.manualReferences.includes(item.id) ? [index] : []),
     [body, ...passages.map((item) => item.citation_html)].map((html) => stripHtmlTags(researchReadingHtml(html)))
   );
-  const citations = passages.filter((item) => stripHtmlTags(item.citation_html));
+  const citations = passages.flatMap((item) => {
+    const html = sanitizePastedHtml(item.citation_html.replace(/<\/(?:p|div)>/gi, "$& "), true, false, readOnly ? "view" : "preview");
+    return stripHtmlTags(html) ? [{ ...item, citation_html: html }] : [];
+  });
   if (readOnly && passages.length === 0 && references.length === 0) return null;
   const attachedIds = new Set(passages.map(({ id }) => id));
   const usedNumbers = new Set(passages.map(({ ordinal }) => ordinal));
@@ -544,9 +552,7 @@ export function EntryResearchPanel({ entryId, body, readOnly = false, previewPas
         <p aria-label="Passage citations">
           {citations.map((item) => (
             <span key={item.ordinal}>
-              [{item.ordinal}]{" "}<span dangerouslySetInnerHTML={{ __html: sanitizePastedHtml(
-                item.citation_html.replace(/<\/(?:p|div)>/gi, "$& "), true
-              ) }} />{" "}
+              [{item.ordinal}]{" "}<span dangerouslySetInnerHTML={{ __html: item.citation_html }} />{" "}
             </span>
           ))}
         </p>
@@ -586,7 +592,7 @@ export function EntryResearchPanel({ entryId, body, readOnly = false, previewPas
           {!passage.id && passageNumberPicker}
           {([["Quotation", "quotation_html"], ["Translation", "translation_html"], ["Passage citation", "citation_html"]] as const)
                 .map(([label, field]) => <Field key={field} label={label} html={passage[field]}
-              hotlinks={field === "translation_html"} pinyin={field !== "quotation_html"}
+              hotlinks={field === "translation_html"} pinyin={field !== "quotation_html"} ctext={field === "citation_html"}
               onChange={(html) => setPassage((current) => current && { ...current, [field]: html })} />)}
           <div className="entry-actions">
             <button type="button" disabled={!stripHtmlTags(passage.quotation_html) || (!passage.id && !validNumber)} onClick={() => {
